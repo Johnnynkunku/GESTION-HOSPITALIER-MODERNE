@@ -1,0 +1,164 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Hospital staff member with role-based access.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "doctor", "doctor_head", "nurse", "nurse_head", "lab", "pharmacy"] },
+        "lastLogin": { "type": "string", "format": "date-time" },
+        "isClockedIn": { "type": "boolean" },
+        "currentShiftId": { "type": "string" },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "timestamp": { "type": "string", "format": "date-time" },
+              "action": { "type": "string" }
+            }
+          }
+        }
+      },
+      "required": ["uid", "name", "email", "role"]
+    },
+    "Shift": {
+      "title": "Shift",
+      "description": "Work shift for staff members to track hours.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "startTime": { "type": "string", "format": "date-time" },
+        "endTime": { "type": "string", "format": "date-time" },
+        "totalHours": { "type": "number" }
+      },
+      "required": ["id", "uid", "startTime"]
+    },
+    "StaffReport": {
+      "title": "StaffReport",
+      "description": "Reports or service errors recorded by head staff.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "staffUid": { "type": "string" },
+        "reporterUid": { "type": "string" },
+        "date": { "type": "string", "format": "date-time" },
+        "type": { "type": "string", "enum": ["error", "commendation", "note"] },
+        "description": { "type": "string" }
+      },
+      "required": ["id", "staffUid", "reporterUid", "date", "type", "description"]
+    },
+    "Patient": {
+      "title": "Patient",
+      "description": "Patient record with unique identifier.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique patient ID" },
+        "name": { "type": "string" },
+        "dob": { "type": "string", "format": "date" },
+        "gender": { "type": "string", "enum": ["male", "female", "other"] },
+        "address": { "type": "string" },
+        "phone": { "type": "string" },
+        "bloodType": { "type": "string" },
+        "allergies": { "type": "string" },
+        "chronicConditions": { "type": "string" }
+      },
+      "required": ["id", "name", "dob", "gender"]
+    },
+    "Visit": {
+      "title": "Visit",
+      "description": "A specific visit or consultation for a patient.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "patientId": { "type": "string" },
+        "date": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["waiting", "vitals_recorded", "consultation", "lab_pending", "lab_completed", "diagnosis_ready", "prescription_ready", "completed"] },
+        "vitals": {
+          "type": "object",
+          "properties": {
+            "temp": { "type": "number" },
+            "bp": { "type": "string" },
+            "pulse": { "type": "number" },
+            "weight": { "type": "number" }
+          }
+        },
+        "doctorId": { "type": "string" },
+        "consultation": {
+          "type": "object",
+          "properties": {
+            "symptoms": { "type": "string" },
+            "diagnosis": { "type": "string" },
+            "notes": { "type": "string" }
+          }
+        },
+        "labRequests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "testId": { "type": "string" },
+              "testName": { "type": "string" },
+              "status": { "type": "string", "enum": ["pending", "completed"] },
+              "result": { "type": "string" }
+            }
+          }
+        },
+        "prescription": {
+          "type": "object",
+          "properties": {
+            "meds": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "dosage": { "type": "string" },
+                  "frequency": { "type": "string" },
+                  "available": { "type": "boolean" },
+                  "price": { "type": "number" }
+                }
+              }
+            },
+            "total": { "type": "number" }
+          }
+        }
+      },
+      "required": ["id", "patientId", "date", "status"]
+    },
+    "LabTest": {
+      "title": "LabTest",
+      "description": "Available laboratory tests.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "price": { "type": "number" }
+      }
+    },
+    "PharmacyItem": {
+      "title": "PharmacyItem",
+      "description": "Available medications in pharmacy.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "price": { "type": "number" },
+        "available": { "type": "boolean" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": "User", "description": "Staff profiles" },
+    "/patients/{id}": { "schema": "Patient", "description": "Patient records" },
+    "/visits/{id}": { "schema": "Visit", "description": "Visit history" },
+    "/labTests/{id}": { "schema": "LabTest", "description": "Lab test catalog" },
+    "/pharmacyStock/{id}": { "schema": "PharmacyItem", "description": "Pharmacy inventory" },
+    "/shifts/{id}": { "schema": "Shift", "description": "Staff work shifts" },
+    "/staffReports/{id}": { "schema": "StaffReport", "description": "Service reports/errors" }
+  }
+}

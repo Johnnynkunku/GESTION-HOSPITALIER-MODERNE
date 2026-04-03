@@ -1,0 +1,5 @@
+{
+  "name": "MediFlow Pro - Hospital Management System",
+  "description": "A comprehensive hospital management system featuring role-based access, patient tracking, vital signs monitoring, lab integration, and automated prescriptions.",
+  "requestFramePermissions": []
+}
