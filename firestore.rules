@@ -2,6 +2,24 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Fields: uid, name, email, role (admin, doctor, doctor_head, nurse, nurse_head, lab, pharmacy, security), isClockedIn, currentShiftId
+    //
+    // Collection: patients
+    // Fields: id, name, dob, gender, address, phone, bloodType, allergies, chronicConditions
+    //
+    // Collection: visits
+    // Fields: id, patientId, date, status, vitals, doctorId, nurseId, consultation, labRequests, prescription
+    //
+    // Collection: serviceTasks
+    // Fields: id, type, title, description, service, status, createdAt, patientName, handledBy, handledByName, completedAt
+    //
+    // ===============================================================
+
+    // ===============================================================
     // Helper Functions
     // ===============================================================
     function isAuthenticated() {
@@ -17,15 +35,23 @@ service cloud.firestore {
     }
     
     function isAdmin() {
-      return hasRole('admin');
+      return isAuthenticated() &&
+        (getUserData().role == 'admin' ||
+          (request.auth.token.email == "johnnynkunku@gmail.com" && request.auth.token.email_verified == true));
     }
     
     function isStaff() {
-      return isAuthenticated() && getUserData().role in ['admin', 'doctor', 'doctor_head', 'nurse', 'nurse_head', 'lab', 'pharmacy'];
+      return isAuthenticated() && (getUserData().role in ['admin', 'doctor', 'doctor_head', 'nurse', 'nurse_head', 'lab', 'pharmacy', 'security'] || isAdmin());
     }
     
     function isHeadStaff() {
-      return isAuthenticated() && getUserData().role in ['admin', 'doctor_head', 'nurse_head'];
+      return isAuthenticated() && (getUserData().role in ['admin', 'doctor_head', 'nurse_head'] || isAdmin());
+    }
+
+    function isValidServiceTask(data) {
+      return data.keys().hasAll(['type', 'title', 'description', 'service', 'status', 'createdAt']) &&
+             data.type in ['consultation', 'vitals', 'lab', 'pharmacy', 'security_check', 'other'] &&
+             data.status in ['pending', 'in_progress', 'completed'];
     }
 
     // ===============================================================
@@ -33,9 +59,12 @@ service cloud.firestore {
     // ===============================================================
     
     match /users/{uid} {
-      allow read: if isAuthenticated() && (request.auth.uid == uid || isHeadStaff());
-      allow create: if isAuthenticated() && request.auth.uid == uid;
-      allow update: if isAuthenticated() && (request.auth.uid == uid || isHeadStaff());
+      allow read: if isAuthenticated() && (request.auth.uid == uid || isStaff());
+      allow create: if isAuthenticated() && request.auth.uid == uid && request.resource.data.role in ['doctor', 'nurse', 'lab', 'pharmacy', 'security'];
+      allow update: if isAuthenticated() && (
+        (request.auth.uid == uid && request.resource.data.role == resource.data.role) || 
+        isAdmin()
+      );
     }
     
     match /patients/{id} {
@@ -70,6 +99,26 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (request.auth.uid == resource.data.staffUid || isHeadStaff());
       allow create: if isHeadStaff();
       allow update: if isHeadStaff();
+    }
+
+    match /serviceTasks/{id} {
+      allow read: if isStaff();
+      allow create: if isStaff() && isValidServiceTask(request.resource.data);
+      allow update: if isStaff() && isValidServiceTask(request.resource.data) && (
+        // Allow taking a task
+        (resource.data.status == 'pending' && request.resource.data.status == 'in_progress' && request.resource.data.get('handledBy', '') == request.auth.uid) ||
+        // Allow completing a task if you are the handler
+        (resource.data.status == 'in_progress' && request.resource.data.status == 'completed' && request.resource.data.get('handledBy', '') == request.auth.uid) ||
+        // Admin can do anything
+        isAdmin()
+      );
+    }
+
+    match /plannedShifts/{id} {
+      allow read: if isStaff();
+      allow create: if isHeadStaff();
+      allow update: if isHeadStaff();
+      allow delete: if isAdmin();
     }
   }
 }

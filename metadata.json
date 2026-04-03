@@ -1,5 +1,5 @@
 {
-  "name": "MediFlow Pro - Hospital Management System",
-  "description": "A comprehensive hospital management system featuring role-based access, patient tracking, vital signs monitoring, lab integration, and automated prescriptions.",
+  "name": "Hôpital International de la Providence",
+  "description": "Système complet de gestion hospitalière avec accès par rôle, suivi des patients, monitoring des signes vitaux, intégration de laboratoire et ordonnances automatisées.",
   "requestFramePermissions": []
 }

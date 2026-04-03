@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, Component } from 'react';
 import { 
   GoogleAuthProvider, 
   signInWithPopup, 
@@ -21,6 +21,7 @@ import {
   query, 
   where, 
   orderBy, 
+  limit,
   addDoc, 
   serverTimestamp,
   getDocs,
@@ -44,24 +45,45 @@ import {
   FileText,
   Printer,
   ChevronRight,
-  UserPlus
+  UserPlus,
+  Bell,
+  LayoutDashboard,
+  RefreshCw,
+  ShieldCheck
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db } from './firebase';
 
 // --- Types ---
 
-type UserRole = 'admin' | 'doctor' | 'doctor_head' | 'nurse' | 'nurse_head' | 'lab' | 'pharmacy';
+type UserRole = 'admin' | 'doctor' | 'doctor_head' | 'nurse' | 'nurse_head' | 'lab' | 'pharmacy' | 'security';
 
 interface StaffProfile {
   uid: string;
   name: string;
   email: string;
   role: UserRole;
+  service?: string; // e.g., 'Urgences', 'Pédiatrie', 'Chirurgie', 'Accueil'
   lastLogin: string;
   isClockedIn?: boolean;
   currentShiftId?: string;
   actions: { timestamp: string; action: string }[];
+}
+
+interface ServiceTask {
+  id: string;
+  type: 'consultation' | 'vitals' | 'lab' | 'pharmacy' | 'security_check' | 'other';
+  title: string;
+  description: string;
+  patientId?: string;
+  patientName?: string;
+  service: string; // The target service
+  status: 'pending' | 'in_progress' | 'completed';
+  createdAt: string;
+  handledBy?: string; // UID of staff member
+  handledByName?: string;
+  completedAt?: string;
+  result?: any;
 }
 
 interface Shift {
@@ -83,16 +105,147 @@ interface StaffReport {
   description: string;
 }
 
+// --- Error Handling ---
+
+enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId: string | undefined;
+    email: string | null | undefined;
+    emailVerified: boolean | undefined;
+    isAnonymous: boolean | undefined;
+    tenantId: string | null | undefined;
+    providerInfo: {
+      providerId: string;
+      displayName: string | null;
+      email: string | null;
+      photoUrl: string | null;
+    }[];
+  }
+}
+
+function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo: auth.currentUser?.providerData.map(provider => ({
+        providerId: provider.providerId,
+        displayName: provider.displayName,
+        email: provider.email,
+        photoUrl: provider.photoURL
+      })) || []
+    },
+    operationType,
+    path
+  }
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+interface ErrorBoundaryProps {
+  children: React.ReactNode;
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  error: any;
+}
+
+class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  constructor(props: ErrorBoundaryProps) {
+    super(props);
+    (this as any).state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error: any) {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error: any, errorInfo: any) {
+    console.error("ErrorBoundary caught an error", error, errorInfo);
+  }
+
+  render() {
+    const { hasError, error } = (this as any).state as ErrorBoundaryState;
+    if (hasError) {
+      let displayMessage = "Une erreur inattendue est survenue.";
+      try {
+        const parsed = JSON.parse(error.message);
+        if (parsed.error && parsed.error.includes("insufficient permissions")) {
+          displayMessage = "Erreur de permission Firestore. Veuillez contacter l'administrateur.";
+        }
+      } catch (e) {
+        // Not a JSON error
+      }
+
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+          <div className="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 text-center space-y-6">
+            <div className="w-16 h-16 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto">
+              <AlertCircle size={32} />
+            </div>
+            <h2 className="text-2xl font-bold text-slate-900">Oups !</h2>
+            <p className="text-slate-600">{displayMessage}</p>
+            <button 
+              onClick={() => window.location.reload()}
+              className="w-full py-3 bg-blue-600 text-white rounded-xl font-semibold hover:bg-blue-700 transition-colors"
+            >
+              Recharger l'application
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return ((this as any).props as ErrorBoundaryProps).children;
+  }
+}
+
 interface Patient {
   id: string;
   name: string;
   dob: string;
-  gender: 'male' | 'female' | 'other';
+  placeOfBirth?: string;
+  gender: 'male' | 'female';
   address: string;
   phone: string;
+  email?: string;
+  alternativeContact?: {
+    relationship: 'parent' | 'spouse' | 'sibling' | 'relative' | 'other';
+    name: string;
+    phone: string;
+  };
   bloodType: string;
   allergies: string;
   chronicConditions: string;
+}
+
+interface PlannedShift {
+  id: string;
+  uid: string;
+  staffName: string;
+  service: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  replacementUid?: string;
+  replacementName?: string;
 }
 
 interface Visit {
@@ -124,6 +277,7 @@ interface Visit {
       name: string;
       dosage: string;
       frequency: string;
+      route?: string;
       available: boolean;
       price: number;
     }[];
@@ -150,7 +304,7 @@ const LoadingScreen = () => (
   <div className="min-h-screen flex items-center justify-center bg-slate-50">
     <div className="flex flex-col items-center gap-4">
       <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
-      <p className="text-slate-600 font-medium animate-pulse">Initialisation de MediFlow Pro...</p>
+      <p className="text-slate-600 font-medium animate-pulse">Initialisation de l'Hôpital Providence...</p>
     </div>
   </div>
 );
@@ -165,7 +319,7 @@ const LoginScreen = ({ onLogin }: { onLogin: () => void }) => (
       <div className="w-20 h-20 bg-blue-100 rounded-2xl flex items-center justify-center mx-auto mb-6">
         <Activity className="w-10 h-10 text-blue-600" />
       </div>
-      <h1 className="text-3xl font-bold text-slate-900 mb-2">MediFlow Pro</h1>
+      <h1 className="text-3xl font-bold text-slate-900 mb-2">Hôpital Providence</h1>
       <p className="text-slate-500 mb-8">Système de Gestion Hospitalière Intégré</p>
       
       <button 
@@ -184,16 +338,19 @@ const LoginScreen = ({ onLogin }: { onLogin: () => void }) => (
 );
 
 const RoleBadge = ({ role }: { role: UserRole }) => {
-  const colors = {
+  const colors: Record<UserRole, string> = {
     admin: 'bg-purple-100 text-purple-700 border-purple-200',
     doctor: 'bg-blue-100 text-blue-700 border-blue-200',
+    doctor_head: 'bg-blue-200 text-blue-800 border-blue-300',
     nurse: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+    nurse_head: 'bg-emerald-200 text-emerald-800 border-emerald-300',
     lab: 'bg-amber-100 text-amber-700 border-amber-200',
     pharmacy: 'bg-rose-100 text-rose-700 border-rose-200',
+    security: 'bg-slate-100 text-slate-700 border-slate-200',
   };
   return (
-    <span className={`px-2 py-0.5 rounded-full text-xs font-semibold border ${colors[role]}`}>
-      {role.toUpperCase()}
+    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border uppercase ${colors[role]}`}>
+      {role.replace('_', ' ')}
     </span>
   );
 };
@@ -201,10 +358,18 @@ const RoleBadge = ({ role }: { role: UserRole }) => {
 // --- Main Application ---
 
 export default function App() {
+  return (
+    <ErrorBoundary>
+      <HospitalApp />
+    </ErrorBoundary>
+  );
+}
+
+function HospitalApp() {
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [staffProfile, setStaffProfile] = useState<StaffProfile | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'patients' | 'visits' | 'lab' | 'pharmacy' | 'reports' | 'admin'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'tasks' | 'security' | 'patients' | 'visits' | 'lab' | 'pharmacy' | 'reports' | 'admin' | 'planning' | 'treatments'>('dashboard');
   
   // State for data
   const [patients, setPatients] = useState<Patient[]>([]);
@@ -212,8 +377,10 @@ export default function App() {
   const [labTests, setLabTests] = useState<LabTest[]>([]);
   const [pharmacyStock, setPharmacyStock] = useState<PharmacyItem[]>([]);
   const [shifts, setShifts] = useState<Shift[]>([]);
+  const [plannedShifts, setPlannedShifts] = useState<PlannedShift[]>([]);
   const [staffReports, setStaffReports] = useState<StaffReport[]>([]);
   const [allStaff, setAllStaff] = useState<StaffProfile[]>([]);
+  const [serviceTasks, setServiceTasks] = useState<ServiceTask[]>([]);
   
   // UI State
   const [searchQuery, setSearchQuery] = useState('');
@@ -244,6 +411,7 @@ export default function App() {
             name: u.displayName || 'Utilisateur',
             email: u.email || '',
             role: isFirst ? 'admin' : 'nurse',
+            service: isFirst ? 'Administration' : 'Accueil',
             lastLogin: new Date().toISOString(),
             isClockedIn: false,
             actions: [{ timestamp: new Date().toISOString(), action: 'Création du profil' }]
@@ -279,31 +447,62 @@ export default function App() {
 
     const unsubPatients = onSnapshot(collection(db, 'patients'), (snap) => {
       setPatients(snap.docs.map(d => d.data() as Patient));
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, 'patients');
     });
 
     // For visits, we might want to filter by date or status for performance
-    const unsubVisits = onSnapshot(query(collection(db, 'visits'), orderBy('date', 'desc')), (snap) => {
+    const unsubVisits = onSnapshot(query(collection(db, 'visits'), orderBy('date', 'desc'), limit(50)), (snap) => {
       setVisits(snap.docs.map(d => ({ ...d.data(), id: d.id } as Visit)));
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, 'visits');
     });
 
     const unsubLab = onSnapshot(collection(db, 'labTests'), (snap) => {
       setLabTests(snap.docs.map(d => d.data() as LabTest));
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, 'labTests');
     });
 
     const unsubPharmacy = onSnapshot(collection(db, 'pharmacyStock'), (snap) => {
       setPharmacyStock(snap.docs.map(d => d.data() as PharmacyItem));
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, 'pharmacyStock');
     });
 
-    const unsubShifts = onSnapshot(query(collection(db, 'shifts'), where('uid', '==', user.uid)), (snap) => {
+    const unsubShifts = onSnapshot(query(collection(db, 'shifts'), where('uid', '==', user.uid), limit(20)), (snap) => {
       setShifts(snap.docs.map(d => d.data() as Shift));
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, 'shifts');
     });
 
     const unsubReports = onSnapshot(collection(db, 'staffReports'), (snap) => {
       setStaffReports(snap.docs.map(d => d.data() as StaffReport));
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, 'staffReports');
     });
 
     const unsubAllStaff = onSnapshot(collection(db, 'users'), (snap) => {
       setAllStaff(snap.docs.map(d => d.data() as StaffProfile));
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, 'users');
+    });
+
+    const unsubPlannedShifts = onSnapshot(collection(db, 'plannedShifts'), (snap) => {
+      setPlannedShifts(snap.docs.map(d => ({ ...d.data(), id: d.id } as PlannedShift)));
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, 'plannedShifts');
+    });
+
+    // Service Tasks: Only listen to tasks for the user's service or all if admin
+    const tasksQuery = staffProfile.role === 'admin' 
+      ? query(collection(db, 'serviceTasks'), orderBy('createdAt', 'desc'), limit(100))
+      : query(collection(db, 'serviceTasks'), where('service', '==', staffProfile.service), orderBy('createdAt', 'desc'), limit(100));
+
+    const unsubTasks = onSnapshot(tasksQuery, (snap) => {
+      setServiceTasks(snap.docs.map(d => ({ ...d.data(), id: d.id } as ServiceTask)));
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, 'serviceTasks');
     });
 
     return () => {
@@ -314,8 +513,10 @@ export default function App() {
       unsubShifts();
       unsubReports();
       unsubAllStaff();
+      unsubPlannedShifts();
+      unsubTasks();
     };
-  }, [user, staffProfile?.role]);
+  }, [user, staffProfile?.role, staffProfile?.service]);
 
   // --- Handlers ---
 
@@ -385,6 +586,48 @@ export default function App() {
     });
   };
 
+  const createServiceTask = async (task: Omit<ServiceTask, 'id' | 'createdAt' | 'status'>) => {
+    const newTask: Omit<ServiceTask, 'id'> = {
+      ...task,
+      status: 'pending',
+      createdAt: new Date().toISOString()
+    };
+    try {
+      await addDoc(collection(db, 'serviceTasks'), newTask);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'serviceTasks');
+    }
+  };
+
+  const handleTakeTask = async (taskId: string) => {
+    if (!user || !staffProfile) return;
+    const taskRef = doc(db, 'serviceTasks', taskId);
+    try {
+      await updateDoc(taskRef, {
+        status: 'in_progress',
+        handledBy: user.uid,
+        handledByName: staffProfile.name
+      });
+      await logAction(`Prise en charge de la tâche ${taskId}`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `serviceTasks/${taskId}`);
+    }
+  };
+
+  const handleCompleteTask = async (taskId: string) => {
+    if (!user) return;
+    const taskRef = doc(db, 'serviceTasks', taskId);
+    try {
+      await updateDoc(taskRef, {
+        status: 'completed',
+        completedAt: new Date().toISOString()
+      });
+      await logAction(`Tâche ${taskId} résolue`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `serviceTasks/${taskId}`);
+    }
+  };
+
   const calculateAge = (dob: string) => {
     const birthDate = new Date(dob);
     const today = new Date();
@@ -397,7 +640,9 @@ export default function App() {
   };
 
   const generatePatientId = () => {
-    return 'PAT-' + Math.random().toString(36).substr(2, 9).toUpperCase();
+    const year = new Date().getFullYear();
+    const random = Math.random().toString(36).substr(2, 6).toUpperCase();
+    return `PAT-${year}-${random}`;
   };
 
   // --- Views ---
@@ -410,10 +655,6 @@ export default function App() {
       return visitDate === today && (v.doctorId === user?.uid || v.nurseId === user?.uid);
     });
 
-    const incomingVisits = visits.filter(v => 
-      (v.status === 'vitals_recorded' || v.status === 'lab_completed') && !v.doctorId
-    );
-
     const myMonthlyShifts = shifts.filter(s => {
       const shiftMonth = new Date(s.startTime).getMonth();
       const currentMonth = new Date().getMonth();
@@ -422,11 +663,14 @@ export default function App() {
 
     const totalMonthlyHours = myMonthlyShifts.reduce((acc, s) => acc + (s.totalHours || 0), 0);
 
+    const pendingTasks = serviceTasks.filter(t => t.status === 'pending');
+    const myActiveTasks = serviceTasks.filter(t => t.status === 'in_progress' && t.handledBy === user?.uid);
+
     const stats = [
       { label: 'Patients Totaux', value: patients.length, icon: User, color: 'bg-blue-500' },
-      { label: 'Mes Cas (Aujourd\'hui)', value: myVisitsToday.length, icon: History, color: 'bg-emerald-500' },
+      { label: 'Tâches en attente', value: pendingTasks.length, icon: AlertCircle, color: 'bg-amber-500' },
+      { label: 'Mes Tâches Actives', value: myActiveTasks.length, icon: CheckCircle2, color: 'bg-emerald-500' },
       { label: 'Heures (Ce Mois)', value: totalMonthlyHours.toFixed(1) + 'h', icon: Clock, color: 'bg-purple-500' },
-      { label: 'Statut Service', value: staffProfile?.isClockedIn ? 'En Service' : 'Hors Service', icon: Activity, color: staffProfile?.isClockedIn ? 'bg-green-500' : 'bg-slate-400' },
     ];
 
     return (
@@ -476,49 +720,49 @@ export default function App() {
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
-            {/* Incoming Consultations for Doctors */}
-            {(staffProfile?.role === 'doctor' || staffProfile?.role === 'doctor_head') && (
-              <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
-                <div className="p-4 border-b border-slate-100 flex justify-between items-center bg-blue-50/50">
-                  <div className="flex items-center gap-2">
-                    <AlertCircle className="w-5 h-5 text-blue-600" />
-                    <h3 className="font-bold text-slate-900">Consultations Entrantes</h3>
-                  </div>
-                  <span className="bg-blue-600 text-white text-xs px-2 py-1 rounded-full font-bold">{incomingVisits.length}</span>
+            {/* Service Tasks for the current service */}
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
+              <div className="p-4 border-b border-slate-100 flex justify-between items-center bg-blue-50/50">
+                <div className="flex items-center gap-2">
+                  <Bell className="w-5 h-5 text-blue-600" />
+                  <h3 className="font-bold text-slate-900">Tâches du Service: {staffProfile?.service}</h3>
                 </div>
-                <div className="divide-y divide-slate-50">
-                  {incomingVisits.length === 0 ? (
-                    <div className="p-8 text-center text-slate-400">Aucun patient en attente de consultation.</div>
-                  ) : (
-                    incomingVisits.map((visit) => {
-                      const patient = patients.find(p => p.id === visit.patientId);
-                      return (
-                        <div key={visit.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
-                          <div className="flex items-center gap-3">
-                            <div className="w-10 h-10 bg-blue-100 rounded-full flex items-center justify-center">
-                              <User className="w-5 h-5 text-blue-600" />
-                            </div>
-                            <div>
-                              <p className="font-medium text-slate-900">{patient?.name}</p>
-                              <p className="text-xs text-slate-500">Vitals: {visit.vitals?.temp}°C, {visit.vitals?.bp}</p>
-                            </div>
-                          </div>
+                <button onClick={() => setActiveTab('tasks')} className="text-xs text-blue-600 font-bold hover:underline">Voir tout</button>
+              </div>
+              <div className="divide-y divide-slate-50">
+                {pendingTasks.length === 0 && myActiveTasks.length === 0 ? (
+                  <div className="p-8 text-center text-slate-400">Aucune tâche en attente pour votre service.</div>
+                ) : (
+                  [...myActiveTasks, ...pendingTasks].slice(0, 5).map((task) => (
+                    <div key={task.id} className="p-4 flex items-center justify-between hover:bg-slate-50 transition-colors">
+                      <div className="flex items-center gap-3">
+                        <div className={`w-10 h-10 rounded-full flex items-center justify-center ${task.status === 'in_progress' ? 'bg-amber-100 text-amber-600' : 'bg-blue-100 text-blue-600'}`}>
+                          {task.type === 'consultation' ? <Stethoscope className="w-5 h-5" /> : <Activity className="w-5 h-5" />}
+                        </div>
+                        <div>
+                          <p className="font-medium text-slate-900">{task.title}</p>
+                          <p className="text-xs text-slate-500">{task.patientName || 'N/A'}</p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {task.status === 'in_progress' ? (
+                          <span className="text-[10px] font-bold text-amber-600 bg-amber-50 px-2 py-1 rounded-full uppercase">
+                            En cours par {task.handledByName === staffProfile?.name ? 'vous' : task.handledByName}
+                          </span>
+                        ) : (
                           <button 
-                            onClick={() => {
-                              setActiveTab('visits');
-                              // In a real app, we'd trigger the consultation modal here
-                            }}
-                            className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700"
+                            onClick={() => handleTakeTask(task.id)}
+                            className="bg-blue-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-blue-700"
                           >
                             Prendre en charge
                           </button>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
-            )}
+            </div>
 
             {/* My Cases Today */}
             <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
@@ -595,6 +839,209 @@ export default function App() {
             </div>
           </div>
         </div>
+      </div>
+    );
+  };
+
+  const TasksView = () => {
+    const [showAddTask, setShowAddTask] = useState(false);
+    const pending = serviceTasks.filter(t => t.status === 'pending');
+    const inProgress = serviceTasks.filter(t => t.status === 'in_progress');
+    const completed = serviceTasks.filter(t => t.status === 'completed');
+
+    const services = ['Administration', 'Accueil', 'Urgences', 'Pédiatrie', 'Chirurgie', 'Radiologie', 'Laboratoire', 'Pharmacie', 'Sécurité'];
+
+    return (
+      <div className="space-y-6">
+        <div className="flex justify-between items-center">
+          <h3 className="text-lg font-bold text-slate-900">Gestion des Tâches & Flux</h3>
+          <button 
+            onClick={() => setShowAddTask(true)}
+            className="flex items-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-xl font-bold hover:bg-blue-700 transition-all shadow-lg shadow-blue-100"
+          >
+            <Plus className="w-4 h-4" /> Nouvelle Tâche / Message
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {/* Pending Column */}
+          <div className="space-y-4">
+            <div className="flex items-center justify-between p-2 bg-slate-100 rounded-xl">
+              <h3 className="font-bold text-slate-700 text-sm flex items-center gap-2">
+                <div className="w-2 h-2 rounded-full bg-blue-500"></div> En attente
+              </h3>
+              <span className="text-xs font-bold text-slate-400">{pending.length}</span>
+            </div>
+            <div className="space-y-3">
+              {pending.map(task => (
+                <motion.div 
+                  layoutId={task.id}
+                  key={task.id} 
+                  className="bg-white p-4 rounded-xl shadow-sm border border-slate-100 space-y-3"
+                >
+                  <div className="flex justify-between items-start">
+                    <span className="text-[10px] font-bold uppercase bg-blue-50 text-blue-600 px-2 py-0.5 rounded-full">
+                      {task.type}
+                    </span>
+                    <p className="text-[10px] text-slate-400">{new Date(task.createdAt).toLocaleTimeString()}</p>
+                  </div>
+                  <div>
+                    <h4 className="font-bold text-slate-900 text-sm">{task.title}</h4>
+                    <p className="text-xs text-slate-500">{task.description}</p>
+                  </div>
+                  {task.patientName && (
+                    <div className="flex items-center gap-2 p-2 bg-slate-50 rounded-lg">
+                      <User className="w-3 h-3 text-slate-400" />
+                      <span className="text-[10px] font-medium text-slate-600">{task.patientName}</span>
+                    </div>
+                  )}
+                  <button 
+                    onClick={() => handleTakeTask(task.id)}
+                    className="w-full py-2 bg-blue-600 text-white rounded-lg text-xs font-bold hover:bg-blue-700 transition-colors"
+                  >
+                    Prendre en charge
+                  </button>
+                </motion.div>
+              ))}
+            </div>
+          </div>
+
+          {/* In Progress Column */}
+          <div className="space-y-4">
+            <div className="flex items-center justify-between p-2 bg-amber-50 rounded-xl">
+              <h3 className="font-bold text-amber-700 text-sm flex items-center gap-2">
+                <div className="w-2 h-2 rounded-full bg-amber-500"></div> En cours
+              </h3>
+              <span className="text-xs font-bold text-amber-400">{inProgress.length}</span>
+            </div>
+            <div className="space-y-3">
+              {inProgress.map(task => (
+                <motion.div 
+                  layoutId={task.id}
+                  key={task.id} 
+                  className="bg-white p-4 rounded-xl shadow-sm border border-amber-100 space-y-3 relative overflow-hidden"
+                >
+                  <div className="absolute top-0 left-0 w-1 h-full bg-amber-500"></div>
+                  <div className="flex justify-between items-start">
+                    <span className="text-[10px] font-bold uppercase bg-amber-50 text-amber-600 px-2 py-0.5 rounded-full">
+                      {task.type}
+                    </span>
+                    <p className="text-[10px] text-slate-400">{new Date(task.createdAt).toLocaleTimeString()}</p>
+                  </div>
+                  <div>
+                    <h4 className="font-bold text-slate-900 text-sm">{task.title}</h4>
+                    <p className="text-xs text-slate-500">{task.description}</p>
+                  </div>
+                  <div className="flex items-center gap-2 p-2 bg-amber-50/50 rounded-lg">
+                    <div className="w-5 h-5 bg-amber-500 rounded-full flex items-center justify-center text-[10px] text-white font-bold">
+                      {task.handledByName?.charAt(0)}
+                    </div>
+                    <span className="text-[10px] font-medium text-amber-700">Géré par {task.handledByName}</span>
+                  </div>
+                  {task.handledBy === user?.uid && (
+                    <button 
+                      onClick={() => handleCompleteTask(task.id)}
+                      className="w-full py-2 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 transition-colors"
+                    >
+                      Marquer comme résolu
+                    </button>
+                  )}
+                </motion.div>
+              ))}
+            </div>
+          </div>
+
+          {/* Resolved Column */}
+          <div className="space-y-4">
+            <div className="flex items-center justify-between p-2 bg-emerald-50 rounded-xl">
+              <h3 className="font-bold text-emerald-700 text-sm flex items-center gap-2">
+                <div className="w-2 h-2 rounded-full bg-emerald-500"></div> Résolu
+              </h3>
+              <span className="text-xs font-bold text-emerald-400">{completed.length}</span>
+            </div>
+            <div className="space-y-3">
+              {completed.slice(0, 10).map(task => (
+                <div key={task.id} className="bg-white p-4 rounded-xl shadow-sm border border-slate-100 space-y-2 opacity-75">
+                  <div className="flex justify-between items-start">
+                    <span className="text-[10px] font-bold uppercase bg-slate-100 text-slate-500 px-2 py-0.5 rounded-full">
+                      {task.type}
+                    </span>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                  </div>
+                  <h4 className="font-bold text-slate-900 text-sm line-through">{task.title}</h4>
+                  <p className="text-[10px] text-slate-400">Résolu par {task.handledByName} le {new Date(task.completedAt || '').toLocaleDateString()}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Add Task Modal */}
+        <AnimatePresence>
+          {showAddTask && (
+            <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+              <motion.div 
+                initial={{ scale: 0.9, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.9, opacity: 0 }}
+                className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden"
+              >
+                <div className="p-6 border-b border-slate-100 flex justify-between items-center">
+                  <h3 className="text-xl font-bold text-slate-900">Nouvelle Tâche / Message</h3>
+                  <button onClick={() => setShowAddTask(false)} className="text-slate-400 hover:text-slate-600">
+                    <LogOut className="w-6 h-6" />
+                  </button>
+                </div>
+                <form className="p-6 space-y-4" onSubmit={async (e) => {
+                  e.preventDefault();
+                  const formData = new FormData(e.currentTarget);
+                  await createServiceTask({
+                    type: formData.get('type') as any,
+                    title: formData.get('title') as string,
+                    description: formData.get('description') as string,
+                    service: formData.get('service') as string,
+                    patientName: formData.get('patientName') as string || undefined
+                  });
+                  setShowAddTask(false);
+                }}>
+                  <div className="space-y-1">
+                    <label className="text-sm font-medium text-slate-700">Type</label>
+                    <select name="type" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500">
+                      <option value="other">Message / Autre</option>
+                      <option value="consultation">Consultation</option>
+                      <option value="vitals">Signes Vitaux</option>
+                      <option value="lab">Laboratoire</option>
+                      <option value="pharmacy">Pharmacie</option>
+                      <option value="security_check">Sécurité / Contrôle</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-sm font-medium text-slate-700">Service Destinataire</label>
+                    <select name="service" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500">
+                      {services.map(s => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-sm font-medium text-slate-700">Titre / Objet</label>
+                    <input name="title" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-sm font-medium text-slate-700">Description</label>
+                    <textarea name="description" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 h-24" />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-sm font-medium text-slate-700">Patient (Optionnel)</label>
+                    <input name="patientName" placeholder="Nom du patient si applicable" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                  </div>
+                  <div className="flex justify-end gap-3 pt-4">
+                    <button type="button" onClick={() => setShowAddTask(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">Annuler</button>
+                    <button type="submit" className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Envoyer</button>
+                  </div>
+                </form>
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
       </div>
     );
   };
@@ -704,73 +1151,144 @@ export default function App() {
                 initial={{ scale: 0.9, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 exit={{ scale: 0.9, opacity: 0 }}
-                className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden"
+                className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden max-h-[90vh] flex flex-col"
               >
-                <div className="p-6 border-b border-slate-100 flex justify-between items-center">
-                  <h3 className="text-xl font-bold text-slate-900">Enregistrer un Nouveau Patient</h3>
-                  <button onClick={() => setShowAddPatient(false)} className="text-slate-400 hover:text-slate-600">
+                <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-blue-600 text-white">
+                  <h3 className="text-xl font-bold">Enregistrer un Nouveau Patient</h3>
+                  <button onClick={() => setShowAddPatient(false)} className="text-white/80 hover:text-white">
                     <LogOut className="w-6 h-6" />
                   </button>
                 </div>
-                <form className="p-6 space-y-4" onSubmit={async (e) => {
+                <form className="p-6 space-y-6 overflow-y-auto" onSubmit={async (e) => {
                   e.preventDefault();
                   const formData = new FormData(e.currentTarget);
+                  const patientId = `PAT-${Math.random().toString(36).substr(2, 6).toUpperCase()}`;
                   const newPatient: Patient = {
-                    id: generatePatientId(),
+                    id: patientId,
                     name: formData.get('name') as string,
                     dob: formData.get('dob') as string,
+                    placeOfBirth: formData.get('placeOfBirth') as string,
                     gender: formData.get('gender') as any,
                     address: formData.get('address') as string,
                     phone: formData.get('phone') as string,
+                    email: formData.get('email') as string,
+                    alternativeContact: {
+                      relationship: formData.get('altRel') as any,
+                      name: formData.get('altName') as string,
+                      phone: formData.get('altPhone') as string,
+                    },
                     bloodType: formData.get('bloodType') as string,
                     allergies: formData.get('allergies') as string,
                     chronicConditions: formData.get('chronicConditions') as string,
                   };
-                  await setDoc(doc(db, 'patients', newPatient.id), newPatient);
-                  await logAction(`Nouveau patient enregistré: ${newPatient.name} (${newPatient.id})`);
-                  setShowAddPatient(false);
+                  try {
+                    await setDoc(doc(db, 'patients', newPatient.id), newPatient);
+                    await logAction(`Nouveau patient enregistré: ${newPatient.name} (${newPatient.id})`);
+                    setShowAddPatient(false);
+                    alert(`Patient enregistré avec succès. ID Unique: ${newPatient.id}`);
+                  } catch (error) {
+                    handleFirestoreError(error, OperationType.CREATE, `patients/${newPatient.id}`);
+                  }
                 }}>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-1">
-                      <label className="text-sm font-medium text-slate-700">Nom Complet</label>
-                      <input name="name" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-sm font-medium text-slate-700">Date de Naissance</label>
-                      <input name="dob" type="date" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-sm font-medium text-slate-700">Genre</label>
-                      <select name="gender" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500">
-                        <option value="male">Masculin</option>
-                        <option value="female">Féminin</option>
-                        <option value="other">Autre</option>
-                      </select>
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-sm font-medium text-slate-700">Téléphone</label>
-                      <input name="phone" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-sm font-medium text-slate-700">Groupe Sanguin</label>
-                      <input name="bloodType" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-sm font-medium text-slate-700">Adresse</label>
-                      <input name="address" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                  <div className="space-y-4">
+                    <h4 className="font-bold text-slate-800 border-b pb-2">Identité du Patient</h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Nom Complet</label>
+                        <input name="name" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Genre</label>
+                        <select name="gender" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500">
+                          <option value="male">Masculin</option>
+                          <option value="female">Féminin</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Date de Naissance</label>
+                        <input 
+                          name="dob" 
+                          type="date" 
+                          required 
+                          className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500"
+                          onChange={(e) => {
+                            const age = calculateAge(e.target.value);
+                            const ageDisplay = document.getElementById('age-display');
+                            if (ageDisplay) ageDisplay.innerText = `Âge calculé: ${age} ans`;
+                          }}
+                        />
+                        <p id="age-display" className="text-xs text-blue-600 font-medium mt-1"></p>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Lieu de Naissance</label>
+                        <input name="placeOfBirth" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                      </div>
                     </div>
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-sm font-medium text-slate-700">Allergies</label>
-                    <textarea name="allergies" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 h-20" />
+
+                  <div className="space-y-4">
+                    <h4 className="font-bold text-slate-800 border-b pb-2">Coordonnées</h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Téléphone</label>
+                        <input name="phone" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Adresse Email</label>
+                        <input name="email" type="email" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                      </div>
+                      <div className="md:col-span-2 space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Adresse Complète</label>
+                        <input name="address" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                      </div>
+                    </div>
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-sm font-medium text-slate-700">Conditions Chroniques</label>
-                    <textarea name="chronicConditions" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 h-20" />
+
+                  <div className="space-y-4">
+                    <h4 className="font-bold text-slate-800 border-b pb-2">Personne Alternative (Contact d'urgence)</h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Lien de Parenté</label>
+                        <select name="altRel" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500">
+                          <option value="parent">Parent</option>
+                          <option value="spouse">Conjoint(e)</option>
+                          <option value="sibling">Frère / Sœur</option>
+                          <option value="relative">Proche Parent</option>
+                          <option value="other">Autre</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Nom Complet</label>
+                        <input name="altName" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Téléphone</label>
+                        <input name="altPhone" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex justify-end gap-3 pt-4">
-                    <button type="button" onClick={() => setShowAddPatient(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">Annuler</button>
-                    <button type="submit" className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Enregistrer</button>
+
+                  <div className="space-y-4">
+                    <h4 className="font-bold text-slate-800 border-b pb-2">Informations Médicales</h4>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Groupe Sanguin</label>
+                        <input name="bloodType" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Allergies</label>
+                        <input name="allergies" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-sm font-medium text-slate-700">Maladies Chroniques</label>
+                        <input name="chronicConditions" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-3 pt-6 border-t">
+                    <button type="button" onClick={() => setShowAddPatient(false)} className="px-6 py-2 text-slate-600 hover:bg-slate-100 rounded-xl font-medium">Annuler</button>
+                    <button type="submit" className="px-8 py-2 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 shadow-lg shadow-blue-200">Soumettre et Générer ID</button>
                   </div>
                 </form>
               </motion.div>
@@ -797,11 +1315,27 @@ export default function App() {
                 <form className="p-6 space-y-4" onSubmit={async (e) => {
                   e.preventDefault();
                   const formData = new FormData(e.currentTarget);
+                  // Find available doctors in the same service
+                  const doctorsInService = allStaff.filter(s => 
+                    (s.role === 'doctor' || s.role === 'doctor_head') && 
+                    s.service === (staffProfile?.service || 'Urgences')
+                  );
+                  
+                  // Count active visits for each doctor
+                  const doctorWorkloads = doctorsInService.map(d => {
+                    const activeVisits = visits.filter(v => v.doctorId === d.uid && v.status !== 'completed');
+                    return { uid: d.uid, name: d.name, count: activeVisits.length };
+                  });
+                  
+                  // Pick the one with the least workload
+                  const bestDoctor = doctorWorkloads.sort((a, b) => a.count - b.count)[0];
+                  
                   const newVisit: any = {
                     patientId: selectedPatient.id,
                     date: new Date().toISOString(),
                     status: 'waiting',
                     nurseId: user?.uid,
+                    doctorId: bestDoctor?.uid || null,
                     vitals: {
                       temp: parseFloat(formData.get('temp') as string),
                       bp: formData.get('bp') as string,
@@ -810,6 +1344,18 @@ export default function App() {
                     }
                   };
                   await addDoc(collection(db, 'visits'), newVisit);
+                  
+                  // Create a task for doctors
+                  await createServiceTask({
+                    type: 'consultation',
+                    title: `Consultation: ${selectedPatient.name}`,
+                    description: `Signes vitaux pris: ${newVisit.vitals.temp}°C, ${newVisit.vitals.bp}. Assigné à Dr. ${bestDoctor?.name || 'Libre'}.`,
+                    patientId: selectedPatient.id,
+                    patientName: selectedPatient.name,
+                    service: staffProfile?.service || 'Urgences',
+                    handledBy: bestDoctor?.uid
+                  });
+
                   await logAction(`Signes vitaux enregistrés pour ${selectedPatient.name}`);
                   setShowAddVisit(false);
                   setSelectedPatient(null);
@@ -846,6 +1392,236 @@ export default function App() {
     );
   };
 
+  const PlanningView = () => {
+    const [showAddPlanning, setShowAddPlanning] = useState(false);
+    const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
+    const isHead = staffProfile?.role === 'doctor_head' || staffProfile?.role === 'nurse_head' || staffProfile?.role === 'admin';
+
+    const filteredPlanning = plannedShifts.filter(s => s.date.startsWith(selectedMonth));
+    const services = Array.from(new Set(allStaff.map(s => s.service).filter(Boolean))) as string[];
+
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col md:flex-row gap-4 justify-between items-center">
+          <div className="flex items-center gap-4">
+            <h2 className="text-2xl font-bold text-slate-900">Planning Mensuel</h2>
+            <input 
+              type="month" 
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="p-2 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+          {isHead && (
+            <button 
+              onClick={() => setShowAddPlanning(true)}
+              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl transition-all"
+            >
+              <Calendar className="w-5 h-5" />
+              Établir un Planning
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-8">
+          {services.map(service => {
+            const servicePlanning = filteredPlanning.filter(p => p.service === service);
+            if (servicePlanning.length === 0) return null;
+
+            return (
+              <div key={service} className="space-y-4">
+                <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                  <div className="w-2 h-6 bg-blue-600 rounded-full"></div>
+                  Service: {service}
+                </h3>
+                <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-100">
+                        <th className="p-4 text-sm font-semibold text-slate-600">Date</th>
+                        <th className="p-4 text-sm font-semibold text-slate-600">Personnel</th>
+                        <th className="p-4 text-sm font-semibold text-slate-600">Horaires</th>
+                        <th className="p-4 text-sm font-semibold text-slate-600">Remplaçant</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-50">
+                      {servicePlanning.sort((a, b) => a.date.localeCompare(b.date)).map((p) => (
+                        <tr key={p.id} className="hover:bg-slate-50 transition-colors">
+                          <td className="p-4 text-sm font-medium text-slate-900">
+                            {new Date(p.date).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
+                          </td>
+                          <td className="p-4 text-sm text-slate-600 font-medium">{p.staffName}</td>
+                          <td className="p-4 text-sm text-slate-600">
+                            <span className="bg-blue-50 text-blue-700 px-2 py-1 rounded-lg font-bold">
+                              {p.startTime} - {p.endTime}
+                            </span>
+                          </td>
+                          <td className="p-4 text-sm text-slate-600">
+                            {p.replacementName ? (
+                              <span className="flex items-center gap-1 text-emerald-600 font-medium">
+                                <RefreshCw size={14} /> {p.replacementName}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 italic">Aucun</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <AnimatePresence>
+          {showAddPlanning && (
+            <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+              <motion.div 
+                initial={{ scale: 0.9, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.9, opacity: 0 }}
+                className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden"
+              >
+                <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-blue-600 text-white">
+                  <h3 className="text-xl font-bold">Établir un Planning</h3>
+                  <button onClick={() => setShowAddPlanning(false)} className="text-white/80 hover:text-white">
+                    <LogOut className="w-6 h-6" />
+                  </button>
+                </div>
+                <form className="p-6 space-y-4" onSubmit={async (e) => {
+                  e.preventDefault();
+                  const formData = new FormData(e.currentTarget);
+                  const staffUid = formData.get('staffUid') as string;
+                  const staff = allStaff.find(s => s.uid === staffUid);
+                  const replacementUid = formData.get('replacementUid') as string;
+                  const replacement = allStaff.find(s => s.uid === replacementUid);
+
+                  const newPlanning: Omit<PlannedShift, 'id'> = {
+                    uid: staffUid,
+                    staffName: staff?.name || 'Inconnu',
+                    service: staff?.service || 'Inconnu',
+                    date: formData.get('date') as string,
+                    startTime: formData.get('startTime') as string,
+                    endTime: formData.get('endTime') as string,
+                    replacementUid: replacementUid || undefined,
+                    replacementName: replacement?.name || undefined,
+                  };
+
+                  try {
+                    await addDoc(collection(db, 'plannedShifts'), newPlanning);
+                    await logAction(`Planning établi pour ${newPlanning.staffName} le ${newPlanning.date}`);
+                    setShowAddPlanning(false);
+                  } catch (error) {
+                    handleFirestoreError(error, OperationType.CREATE, 'plannedShifts');
+                  }
+                }}>
+                  <div className="space-y-1">
+                    <label className="text-sm font-medium text-slate-700">Personnel</label>
+                    <select name="staffUid" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500">
+                      {allStaff.filter(s => {
+                        if (staffProfile?.role === 'nurse_head') return s.role.includes('nurse');
+                        if (staffProfile?.role === 'doctor_head') return s.role.includes('doctor');
+                        return true;
+                      }).map(s => <option key={s.uid} value={s.uid}>{s.name} ({s.role})</option>)}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-sm font-medium text-slate-700">Date</label>
+                    <input name="date" type="date" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label className="text-sm font-medium text-slate-700">Début</label>
+                      <input name="startTime" type="time" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-sm font-medium text-slate-700">Fin</label>
+                      <input name="endTime" type="time" required className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-sm font-medium text-slate-700">Remplaçant (Optionnel)</label>
+                    <select name="replacementUid" className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500">
+                      <option value="">Aucun</option>
+                      {allStaff.map(s => <option key={s.uid} value={s.uid}>{s.name}</option>)}
+                    </select>
+                  </div>
+                  <div className="flex justify-end gap-3 pt-4">
+                    <button type="button" onClick={() => setShowAddPlanning(false)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">Annuler</button>
+                    <button type="submit" className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Enregistrer</button>
+                  </div>
+                </form>
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
+      </div>
+    );
+  };
+
+  const NurseTreatmentView = () => {
+    const activeTreatments = visits.filter(v => v.status === 'prescription_ready' || v.status === 'completed');
+    
+    return (
+      <div className="space-y-6">
+        <h2 className="text-2xl font-bold text-slate-900">Traitements et Prescriptions</h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {activeTreatments.map(visit => {
+            const patient = patients.find(p => p.id === visit.patientId);
+            if (!visit.prescription) return null;
+
+            return (
+              <motion.div 
+                key={visit.id}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden"
+              >
+                <div className="p-4 bg-emerald-50 border-b border-emerald-100 flex justify-between items-center">
+                  <div className="flex items-center gap-2">
+                    <User size={18} className="text-emerald-600" />
+                    <span className="font-bold text-emerald-900">{patient?.name || 'Patient Inconnu'}</span>
+                  </div>
+                  <span className="text-[10px] font-bold bg-emerald-200 text-emerald-800 px-2 py-0.5 rounded-full uppercase">
+                    {visit.status === 'completed' ? 'Terminé' : 'En cours'}
+                  </span>
+                </div>
+                <div className="p-4 space-y-4">
+                  {visit.prescription.meds.map((med, idx) => (
+                    <div key={idx} className="p-3 bg-slate-50 rounded-xl border border-slate-100 space-y-2">
+                      <div className="flex justify-between items-start">
+                        <span className="font-bold text-slate-900">{med.name}</span>
+                        <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-lg">{med.dosage}</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-sm text-slate-600">
+                        <Clock size={14} />
+                        <span>{med.frequency}</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-sm text-slate-600">
+                        <Activity size={14} />
+                        <span className="font-medium">Voie: {med.route || 'Non spécifiée'}</span>
+                      </div>
+                    </div>
+                  ))}
+                  <div className="pt-2 border-t flex justify-between items-center text-xs text-slate-400">
+                    <span>ID Visite: {visit.id.slice(0, 8)}</span>
+                    <span>{new Date(visit.date).toLocaleDateString()}</span>
+                  </div>
+                </div>
+              </motion.div>
+            );
+          })}
+          {activeTreatments.length === 0 && (
+            <div className="col-span-full py-12 text-center bg-white rounded-2xl border border-dashed border-slate-200">
+              <p className="text-slate-400">Aucun traitement actif à afficher.</p>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
   const VisitsView = () => {
     const [selectedVisit, setSelectedVisit] = useState<Visit | null>(null);
 
@@ -868,6 +1644,18 @@ export default function App() {
         labRequests: labRequests,
         doctorId: user?.uid
       });
+
+      if (labRequests.length > 0) {
+        // Create a task for Lab
+        await createServiceTask({
+          type: 'lab',
+          title: `Tests Labo: ${patients.find(p => p.id === selectedVisit.patientId)?.name}`,
+          description: `Analyses demandées: ${labRequests.map(r => r.testName).join(', ')}`,
+          patientId: selectedVisit.patientId,
+          patientName: patients.find(p => p.id === selectedVisit.patientId)?.name,
+          service: 'Laboratoire'
+        });
+      }
       
       await logAction(`Consultation effectuée pour la visite ${selectedVisit.id}`);
       setSelectedVisit(null);
@@ -1332,6 +2120,8 @@ export default function App() {
   };
 
   const AdminView = () => {
+    const services = ['Administration', 'Accueil', 'Urgences', 'Pédiatrie', 'Chirurgie', 'Radiologie', 'Laboratoire', 'Pharmacie', 'Sécurité'];
+
     return (
       <div className="space-y-6">
         <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-6">
@@ -1349,30 +2139,55 @@ export default function App() {
             </div>
             <div className="p-6 bg-slate-50 rounded-2xl border border-slate-200">
               <h4 className="font-bold text-slate-900 mb-2">Gestion du Personnel</h4>
-              <p className="text-sm text-slate-600 mb-4">Modifiez les rôles et habilitations des membres du personnel.</p>
-              <div className="space-y-2 max-h-64 overflow-y-auto">
+              <p className="text-sm text-slate-600 mb-4">Modifiez les rôles, services et habilitations.</p>
+              <div className="space-y-3 max-h-96 overflow-y-auto">
                 {allStaff.map(staff => (
-                  <div key={staff.uid} className="flex items-center justify-between p-2 bg-white rounded-lg border border-slate-100">
-                    <div>
-                      <p className="text-sm font-bold text-slate-900">{staff.name}</p>
-                      <p className="text-xs text-slate-500">{staff.role}</p>
+                  <div key={staff.uid} className="p-3 bg-white rounded-xl border border-slate-100 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-sm font-bold text-slate-900">{staff.name}</p>
+                        <p className="text-xs text-slate-500">{staff.email}</p>
+                      </div>
+                      <span className="text-[10px] font-bold uppercase bg-slate-100 px-2 py-0.5 rounded-full text-slate-500">
+                        {staff.role}
+                      </span>
                     </div>
-                    <select 
-                      value={staff.role}
-                      onChange={async (e) => {
-                        await updateDoc(doc(db, 'users', staff.uid), { role: e.target.value });
-                        await logAction(`Rôle de ${staff.name} modifié en ${e.target.value}`);
-                      }}
-                      className="text-xs p-1 border border-slate-200 rounded"
-                    >
-                      <option value="admin">Admin</option>
-                      <option value="doctor">Docteur</option>
-                      <option value="doctor_head">Médecin Chef</option>
-                      <option value="nurse">Infirmier</option>
-                      <option value="nurse_head">Infirmier Chef</option>
-                      <option value="lab">Labo</option>
-                      <option value="pharmacy">Pharmacie</option>
-                    </select>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-slate-400 uppercase">Rôle</label>
+                        <select 
+                          value={staff.role}
+                          onChange={async (e) => {
+                            await updateDoc(doc(db, 'users', staff.uid), { role: e.target.value });
+                            await logAction(`Rôle de ${staff.name} modifié en ${e.target.value}`);
+                          }}
+                          className="w-full text-xs p-1.5 border border-slate-200 rounded-lg outline-none focus:ring-1 focus:ring-blue-500"
+                        >
+                          <option value="admin">Admin</option>
+                          <option value="doctor">Docteur</option>
+                          <option value="doctor_head">Médecin Chef</option>
+                          <option value="nurse">Infirmier</option>
+                          <option value="nurse_head">Infirmier Chef</option>
+                          <option value="lab">Labo</option>
+                          <option value="pharmacy">Pharmacie</option>
+                          <option value="security">Sécurité</option>
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold text-slate-400 uppercase">Service</label>
+                        <select 
+                          value={staff.service || ''}
+                          onChange={async (e) => {
+                            await updateDoc(doc(db, 'users', staff.uid), { service: e.target.value });
+                            await logAction(`Service de ${staff.name} modifié en ${e.target.value}`);
+                          }}
+                          className="w-full text-xs p-1.5 border border-slate-200 rounded-lg outline-none focus:ring-1 focus:ring-blue-500"
+                        >
+                          <option value="">Aucun</option>
+                          {services.map(s => <option key={s} value={s}>{s}</option>)}
+                        </select>
+                      </div>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1528,6 +2343,85 @@ export default function App() {
     );
   };
 
+  const SecurityView = () => {
+    const [incidentType, setIncidentType] = useState('Accès non autorisé');
+    const [description, setDescription] = useState('');
+
+    const handleReportIncident = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!description) return;
+
+      await createServiceTask({
+        type: 'security_check',
+        title: `Incident: ${incidentType}`,
+        description: description,
+        service: 'Sécurité'
+      });
+
+      await logAction(`Incident de sécurité signalé: ${incidentType}`);
+      setDescription('');
+      alert('Incident signalé aux services compétents.');
+    };
+
+    return (
+      <div className="space-y-6">
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-6">
+          <h3 className="text-lg font-bold text-slate-900 mb-4">Rapport d'Incident de Sécurité</h3>
+          <form onSubmit={handleReportIncident} className="space-y-4">
+            <div className="space-y-1">
+              <label className="text-sm font-medium text-slate-700">Type d'Incident</label>
+              <select 
+                value={incidentType} 
+                onChange={(e) => setIncidentType(e.target.value)}
+                className="w-full p-2 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option>Accès non autorisé</option>
+                <option>Comportement suspect</option>
+                <option>Vol / Perte</option>
+                <option>Urgence sécuritaire</option>
+                <option>Autre</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-sm font-medium text-slate-700">Description détaillée</label>
+              <textarea 
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                className="w-full p-3 border border-slate-200 rounded-lg h-32 outline-none focus:ring-2 focus:ring-blue-500"
+                placeholder="Décrivez l'incident..."
+              />
+            </div>
+            <button type="submit" className="bg-rose-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-rose-700 transition-colors">
+              Signaler l'Incident
+            </button>
+          </form>
+        </div>
+
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
+          <div className="p-4 border-b border-slate-100">
+            <h3 className="font-bold text-slate-900">Journal de Sécurité (Aujourd'hui)</h3>
+          </div>
+          <div className="divide-y divide-slate-50">
+            {serviceTasks.filter(t => t.type === 'security_check').slice(0, 5).map(task => (
+              <div key={task.id} className="p-4 flex items-center justify-between">
+                <div>
+                  <p className="font-bold text-slate-900">{task.title}</p>
+                  <p className="text-sm text-slate-500">{task.description}</p>
+                  <p className="text-xs text-slate-400">{new Date(task.createdAt).toLocaleString()}</p>
+                </div>
+                <span className={`px-2 py-1 rounded-lg text-xs font-bold uppercase ${
+                  task.status === 'completed' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                }`}>
+                  {task.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   // --- Main Render ---
 
   if (loading) return <LoadingScreen />;
@@ -1542,8 +2436,8 @@ export default function App() {
             <Activity className="w-6 h-6" />
           </div>
           <div>
-            <h1 className="font-bold text-slate-900 leading-tight">MediFlow Pro</h1>
-            <p className="text-[10px] text-slate-400 uppercase tracking-widest">Hospital System</p>
+            <h1 className="font-bold text-slate-900 leading-tight">Hôpital Providence</h1>
+            <p className="text-[10px] text-slate-400 uppercase tracking-widest">Système de Gestion</p>
           </div>
         </div>
 
@@ -1552,7 +2446,14 @@ export default function App() {
             onClick={() => setActiveTab('dashboard')}
             className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'dashboard' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
           >
-            <History className="w-5 h-5" /> Tableau de bord
+            <LayoutDashboard className="w-5 h-5" /> Tableau de bord
+          </button>
+
+          <button 
+            onClick={() => setActiveTab('tasks')}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'tasks' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
+          >
+            <Bell className="w-5 h-5" /> Tâches Service
           </button>
           
           {(staffProfile?.role === 'admin' || staffProfile?.role === 'nurse' || staffProfile?.role === 'nurse_head') && (
@@ -1570,6 +2471,24 @@ export default function App() {
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'visits' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
             >
               <Stethoscope className="w-5 h-5" /> Consultations
+            </button>
+          )}
+
+          {(staffProfile?.role === 'admin' || staffProfile?.role === 'doctor_head' || staffProfile?.role === 'nurse_head' || staffProfile?.role === 'doctor' || staffProfile?.role === 'nurse') && (
+            <button 
+              onClick={() => setActiveTab('planning')}
+              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'planning' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
+            >
+              <Calendar className="w-5 h-5" /> Planning
+            </button>
+          )}
+
+          {(staffProfile?.role === 'admin' || staffProfile?.role === 'nurse' || staffProfile?.role === 'nurse_head') && (
+            <button 
+              onClick={() => setActiveTab('treatments')}
+              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'treatments' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
+            >
+              <Activity className="w-5 h-5" /> Traitements
             </button>
           )}
 
@@ -1599,6 +2518,22 @@ export default function App() {
               <FileText className="w-5 h-5" /> Rapports & Erreurs
             </button>
           )}
+          {(staffProfile?.role === 'admin' || staffProfile?.role === 'security') && (
+            <button 
+              onClick={() => setActiveTab('security')}
+              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'security' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
+            >
+              <ShieldCheck className="w-5 h-5" /> Sécurité
+            </button>
+          )}
+          {(staffProfile?.role === 'admin') && (
+            <button 
+              onClick={() => setActiveTab('admin')}
+              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'admin' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
+            >
+              <ShieldCheck className="w-5 h-5" /> Administration
+            </button>
+          )}
         </nav>
 
         <div className="p-4 border-t border-slate-100">
@@ -1626,8 +2561,12 @@ export default function App() {
           <div>
             <h2 className="text-2xl font-bold text-slate-900">
               {activeTab === 'dashboard' && 'Tableau de bord'}
+              {activeTab === 'tasks' && 'Tâches du Service'}
+              {activeTab === 'security' && 'Service Sécurité'}
               {activeTab === 'patients' && 'Gestion des Patients'}
               {activeTab === 'visits' && 'Visites & Consultations'}
+              {activeTab === 'planning' && 'Planning du Personnel'}
+              {activeTab === 'treatments' && 'Traitements Infirmiers'}
               {activeTab === 'lab' && 'Service Laboratoire'}
               {activeTab === 'pharmacy' && 'Pharmacie & Stock'}
               {activeTab === 'reports' && 'Rapports & Erreurs'}
@@ -1655,8 +2594,12 @@ export default function App() {
             transition={{ duration: 0.2 }}
           >
             {activeTab === 'dashboard' && <DashboardView />}
+            {activeTab === 'tasks' && <TasksView />}
+            {activeTab === 'security' && <SecurityView />}
             {activeTab === 'patients' && <PatientsView />}
             {activeTab === 'visits' && <VisitsView />}
+            {activeTab === 'planning' && <PlanningView />}
+            {activeTab === 'treatments' && <NurseTreatmentView />}
             {activeTab === 'lab' && <LabView />}
             {activeTab === 'pharmacy' && <PharmacyView />}
             {activeTab === 'reports' && <ReportsView />}

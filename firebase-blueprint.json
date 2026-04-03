@@ -8,7 +8,7 @@
         "uid": { "type": "string" },
         "name": { "type": "string" },
         "email": { "type": "string" },
-        "role": { "type": "string", "enum": ["admin", "doctor", "doctor_head", "nurse", "nurse_head", "lab", "pharmacy"] },
+        "role": { "type": "string", "enum": ["admin", "doctor", "doctor_head", "nurse", "nurse_head", "lab", "pharmacy", "security"] },
         "lastLogin": { "type": "string", "format": "date-time" },
         "isClockedIn": { "type": "boolean" },
         "currentShiftId": { "type": "string" },
@@ -60,9 +60,19 @@
         "id": { "type": "string", "description": "Unique patient ID" },
         "name": { "type": "string" },
         "dob": { "type": "string", "format": "date" },
-        "gender": { "type": "string", "enum": ["male", "female", "other"] },
+        "placeOfBirth": { "type": "string" },
+        "gender": { "type": "string", "enum": ["male", "female"] },
         "address": { "type": "string" },
         "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "alternativeContact": {
+          "type": "object",
+          "properties": {
+            "relationship": { "type": "string", "enum": ["parent", "spouse", "sibling", "relative", "other"] },
+            "name": { "type": "string" },
+            "phone": { "type": "string" }
+          }
+        },
         "bloodType": { "type": "string" },
         "allergies": { "type": "string" },
         "chronicConditions": { "type": "string" }
@@ -150,6 +160,42 @@
         "price": { "type": "number" },
         "available": { "type": "boolean" }
       }
+    },
+    "ServiceTask": {
+      "title": "ServiceTask",
+      "description": "A task or message sent between hospital services.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "enum": ["consultation", "vitals", "lab", "pharmacy", "security_check", "other"] },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "service": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "patientName": { "type": "string" },
+        "handledBy": { "type": "string" },
+        "handledByName": { "type": "string" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "title", "description", "service", "status", "createdAt"]
+    },
+    "PlannedShift": {
+      "title": "PlannedShift",
+      "description": "Monthly shift planning established by head staff.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "staffName": { "type": "string" },
+        "service": { "type": "string" },
+        "date": { "type": "string", "format": "date" },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" },
+        "replacementUid": { "type": "string" },
+        "replacementName": { "type": "string" }
+      },
+      "required": ["id", "uid", "date", "startTime", "endTime"]
     }
   },
   "firestore": {
@@ -159,6 +205,8 @@
     "/labTests/{id}": { "schema": "LabTest", "description": "Lab test catalog" },
     "/pharmacyStock/{id}": { "schema": "PharmacyItem", "description": "Pharmacy inventory" },
     "/shifts/{id}": { "schema": "Shift", "description": "Staff work shifts" },
-    "/staffReports/{id}": { "schema": "StaffReport", "description": "Service reports/errors" }
+    "/staffReports/{id}": { "schema": "StaffReport", "description": "Service reports/errors" },
+    "/serviceTasks/{id}": { "schema": "ServiceTask", "description": "Inter-service tasks and messages" },
+    "/plannedShifts/{id}": { "schema": "PlannedShift", "description": "Monthly shift planning" }
   }
 }
