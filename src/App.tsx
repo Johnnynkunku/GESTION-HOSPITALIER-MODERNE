@@ -23,6 +23,7 @@ import {
   orderBy, 
   limit,
   addDoc, 
+  deleteDoc,
   serverTimestamp,
   getDocs,
   arrayUnion,
@@ -48,8 +49,11 @@ import {
   UserPlus,
   Bell,
   LayoutDashboard,
+  Menu,
   RefreshCw,
-  ShieldCheck
+  ShieldCheck,
+  Trash2,
+  X
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db } from './firebase';
@@ -272,6 +276,10 @@ interface Visit {
     status: 'pending' | 'completed';
     result?: string;
   }[];
+  currentTaskId?: string;
+  isAdministered?: boolean;
+  administeredBy?: string;
+  administeredAt?: string;
   prescription?: {
     meds: {
       name: string;
@@ -369,6 +377,7 @@ function HospitalApp() {
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [staffProfile, setStaffProfile] = useState<StaffProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'dashboard' | 'tasks' | 'security' | 'patients' | 'visits' | 'lab' | 'pharmacy' | 'reports' | 'admin' | 'planning' | 'treatments'>('dashboard');
   
   // State for data
@@ -593,14 +602,34 @@ function HospitalApp() {
       createdAt: new Date().toISOString()
     };
     try {
-      await addDoc(collection(db, 'serviceTasks'), newTask);
+      const docRef = await addDoc(collection(db, 'serviceTasks'), newTask);
+      return docRef.id;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'serviceTasks');
+      return null;
+    }
+  };
+
+  const completeTask = async (taskId: string) => {
+    if (!taskId) return;
+    const taskRef = doc(db, 'serviceTasks', taskId);
+    try {
+      await updateDoc(taskRef, {
+        status: 'completed',
+        completedAt: new Date().toISOString()
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `serviceTasks/${taskId}`);
     }
   };
 
   const handleTakeTask = async (taskId: string) => {
     if (!user || !staffProfile) return;
+    const task = serviceTasks.find(t => t.id === taskId);
+    if (task?.status === 'in_progress' && task.handledBy !== user.uid) {
+      alert('Cette tâche est déjà prise en charge par un autre collègue.');
+      return;
+    }
     const taskRef = doc(db, 'serviceTasks', taskId);
     try {
       await updateDoc(taskRef, {
@@ -666,6 +695,10 @@ function HospitalApp() {
     const pendingTasks = serviceTasks.filter(t => t.status === 'pending');
     const myActiveTasks = serviceTasks.filter(t => t.status === 'in_progress' && t.handledBy === user?.uid);
 
+    const nextShift = plannedShifts
+      .filter(s => s.uid === user?.uid && s.date >= today)
+      .sort((a, b) => a.date.localeCompare(b.date))[0];
+
     const stats = [
       { label: 'Patients Totaux', value: patients.length, icon: User, color: 'bg-blue-500' },
       { label: 'Tâches en attente', value: pendingTasks.length, icon: AlertCircle, color: 'bg-amber-500' },
@@ -720,6 +753,36 @@ function HospitalApp() {
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
+            {/* Next Planned Shift */}
+            {nextShift && (
+              <div className="bg-blue-600 rounded-2xl shadow-lg p-6 text-white relative overflow-hidden">
+                <div className="absolute top-0 right-0 p-8 opacity-10">
+                  <Calendar className="w-32 h-32" />
+                </div>
+                <div className="relative z-10">
+                  <p className="text-blue-100 text-xs font-bold uppercase tracking-wider mb-2">Votre Prochain Service</p>
+                  <h3 className="text-2xl font-bold mb-4">
+                    {new Date(nextShift.date).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
+                  </h3>
+                  <div className="flex items-center gap-6">
+                    <div className="flex items-center gap-2">
+                      <Clock className="w-5 h-5 text-blue-200" />
+                      <span className="font-bold">{nextShift.startTime} - {nextShift.endTime}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Activity className="w-5 h-5 text-blue-200" />
+                      <span className="font-bold">{nextShift.service}</span>
+                    </div>
+                  </div>
+                  {nextShift.replacementName && (
+                    <p className="mt-4 text-sm bg-blue-500/50 p-2 rounded-lg inline-block">
+                      <span className="font-bold">Remplacement:</span> {nextShift.replacementName}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Service Tasks for the current service */}
             <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
               <div className="p-4 border-b border-slate-100 flex justify-between items-center bg-blue-50/50">
@@ -1107,40 +1170,73 @@ function HospitalApp() {
         </div>
 
         <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-100">
-                <th className="p-4 text-sm font-semibold text-slate-600">ID Patient</th>
-                <th className="p-4 text-sm font-semibold text-slate-600">Nom Complet</th>
-                <th className="p-4 text-sm font-semibold text-slate-600">Âge / Sexe</th>
-                <th className="p-4 text-sm font-semibold text-slate-600">Contact</th>
-                <th className="p-4 text-sm font-semibold text-slate-600">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-50">
-              {filteredPatients.map((patient) => (
-                <tr key={patient.id} className="hover:bg-slate-50 transition-colors">
-                  <td className="p-4 font-mono text-xs font-semibold text-blue-600">{patient.id}</td>
-                  <td className="p-4 font-medium text-slate-900">{patient.name}</td>
-                  <td className="p-4 text-sm text-slate-600">
-                    {calculateAge(patient.dob)} ans / {patient.gender === 'male' ? 'H' : patient.gender === 'female' ? 'F' : 'A'}
-                  </td>
-                  <td className="p-4 text-sm text-slate-600">{patient.phone}</td>
-                  <td className="p-4">
-                    <button 
-                      onClick={() => {
-                        setSelectedPatient(patient);
-                        setShowAddVisit(true);
-                      }}
-                      className="text-blue-600 hover:text-blue-800 font-medium text-sm flex items-center gap-1"
-                    >
-                      Nouvelle Visite <ChevronRight className="w-4 h-4" />
-                    </button>
-                  </td>
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-100">
+                  <th className="p-4 text-sm font-semibold text-slate-600">ID Patient</th>
+                  <th className="p-4 text-sm font-semibold text-slate-600">Nom Complet</th>
+                  <th className="p-4 text-sm font-semibold text-slate-600">Âge / Sexe</th>
+                  <th className="p-4 text-sm font-semibold text-slate-600">Contact</th>
+                  <th className="p-4 text-sm font-semibold text-slate-600">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-50">
+                {filteredPatients.map((patient) => (
+                  <tr key={patient.id} className="hover:bg-slate-50 transition-colors">
+                    <td className="p-4 font-mono text-xs font-semibold text-blue-600">{patient.id}</td>
+                    <td className="p-4 font-medium text-slate-900">{patient.name}</td>
+                    <td className="p-4 text-sm text-slate-600">
+                      {calculateAge(patient.dob)} ans / {patient.gender === 'male' ? 'H' : patient.gender === 'female' ? 'F' : 'A'}
+                    </td>
+                    <td className="p-4 text-sm text-slate-600">{patient.phone}</td>
+                    <td className="p-4">
+                      <button 
+                        onClick={() => {
+                          setSelectedPatient(patient);
+                          setShowAddVisit(true);
+                        }}
+                        className="text-blue-600 hover:text-blue-800 font-medium text-sm flex items-center gap-1"
+                      >
+                        Nouvelle Visite <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile Cards */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {filteredPatients.map((patient) => (
+              <div key={patient.id} className="p-4 space-y-3">
+                <div className="flex justify-between items-start">
+                  <div>
+                    <p className="font-bold text-slate-900">{patient.name}</p>
+                    <p className="text-xs font-mono text-blue-600">{patient.id}</p>
+                  </div>
+                  <span className="text-xs bg-slate-100 px-2 py-1 rounded-lg font-medium text-slate-600">
+                    {calculateAge(patient.dob)} ans / {patient.gender === 'male' ? 'H' : 'F'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 text-sm text-slate-500">
+                  <Activity size={14} />
+                  <span>{patient.phone}</span>
+                </div>
+                <button 
+                  onClick={() => {
+                    setSelectedPatient(patient);
+                    setShowAddVisit(true);
+                  }}
+                  className="w-full py-2 bg-blue-50 text-blue-600 rounded-lg font-bold text-sm flex items-center justify-center gap-2"
+                >
+                  Nouvelle Visite <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
 
         {/* Add Patient Modal */}
@@ -1343,10 +1439,10 @@ function HospitalApp() {
                       weight: parseFloat(formData.get('weight') as string),
                     }
                   };
-                  await addDoc(collection(db, 'visits'), newVisit);
+                  const visitRef = await addDoc(collection(db, 'visits'), newVisit);
                   
                   // Create a task for doctors
-                  await createServiceTask({
+                  const taskId = await createServiceTask({
                     type: 'consultation',
                     title: `Consultation: ${selectedPatient.name}`,
                     description: `Signes vitaux pris: ${newVisit.vitals.temp}°C, ${newVisit.vitals.bp}. Assigné à Dr. ${bestDoctor?.name || 'Libre'}.`,
@@ -1354,6 +1450,10 @@ function HospitalApp() {
                     patientName: selectedPatient.name,
                     service: staffProfile?.service || 'Urgences',
                     handledBy: bestDoctor?.uid
+                  });
+
+                  await updateDoc(doc(db, 'visits', visitRef.id), {
+                    currentTaskId: taskId
                   });
 
                   await logAction(`Signes vitaux enregistrés pour ${selectedPatient.name}`);
@@ -1435,40 +1535,98 @@ function HospitalApp() {
                   Service: {service}
                 </h3>
                 <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-100">
-                        <th className="p-4 text-sm font-semibold text-slate-600">Date</th>
-                        <th className="p-4 text-sm font-semibold text-slate-600">Personnel</th>
-                        <th className="p-4 text-sm font-semibold text-slate-600">Horaires</th>
-                        <th className="p-4 text-sm font-semibold text-slate-600">Remplaçant</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-50">
-                      {servicePlanning.sort((a, b) => a.date.localeCompare(b.date)).map((p) => (
-                        <tr key={p.id} className="hover:bg-slate-50 transition-colors">
-                          <td className="p-4 text-sm font-medium text-slate-900">
-                            {new Date(p.date).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
-                          </td>
-                          <td className="p-4 text-sm text-slate-600 font-medium">{p.staffName}</td>
-                          <td className="p-4 text-sm text-slate-600">
-                            <span className="bg-blue-50 text-blue-700 px-2 py-1 rounded-lg font-bold">
+                  {/* Desktop Table */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-100">
+                          <th className="p-4 text-sm font-semibold text-slate-600">Date</th>
+                          <th className="p-4 text-sm font-semibold text-slate-600">Personnel</th>
+                          <th className="p-4 text-sm font-semibold text-slate-600">Horaires</th>
+                          <th className="p-4 text-sm font-semibold text-slate-600">Remplaçant</th>
+                          {isHead && <th className="p-4 text-sm font-semibold text-slate-600">Actions</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-50">
+                        {servicePlanning.sort((a, b) => a.date.localeCompare(b.date)).map((p) => (
+                          <tr key={p.id} className="hover:bg-slate-50 transition-colors">
+                            <td className="p-4 text-sm font-medium text-slate-900">
+                              {new Date(p.date).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
+                            </td>
+                            <td className="p-4 text-sm text-slate-600 font-medium">{p.staffName}</td>
+                            <td className="p-4 text-sm text-slate-600">
+                              <span className="bg-blue-50 text-blue-700 px-2 py-1 rounded-lg font-bold">
+                                {p.startTime} - {p.endTime}
+                              </span>
+                            </td>
+                            <td className="p-4 text-sm text-slate-600">
+                              {p.replacementName ? (
+                                <span className="flex items-center gap-1 text-emerald-600 font-medium">
+                                  <RefreshCw size={14} /> {p.replacementName}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400 italic">Aucun</span>
+                              )}
+                            </td>
+                            {isHead && (
+                              <td className="p-4">
+                                <button 
+                                  onClick={async () => {
+                                    if (window.confirm('Supprimer ce planning ?')) {
+                                      await deleteDoc(doc(db, 'plannedShifts', p.id));
+                                      await logAction(`Planning supprimé pour ${p.staffName} le ${p.date}`);
+                                    }
+                                  }}
+                                  className="p-2 text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                >
+                                  <Trash2 size={16} />
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Mobile Cards */}
+                  <div className="md:hidden divide-y divide-slate-100">
+                    {servicePlanning.sort((a, b) => a.date.localeCompare(b.date)).map((p) => (
+                      <div key={p.id} className="p-4 space-y-2">
+                        <div className="flex justify-between items-start">
+                          <div className="flex flex-col">
+                            <p className="font-bold text-slate-900">{p.staffName}</p>
+                            <p className="text-xs text-slate-500">
+                              {new Date(p.date).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] bg-blue-50 text-blue-700 px-2 py-0.5 rounded font-bold">
                               {p.startTime} - {p.endTime}
                             </span>
-                          </td>
-                          <td className="p-4 text-sm text-slate-600">
-                            {p.replacementName ? (
-                              <span className="flex items-center gap-1 text-emerald-600 font-medium">
-                                <RefreshCw size={14} /> {p.replacementName}
-                              </span>
-                            ) : (
-                              <span className="text-slate-400 italic">Aucun</span>
+                            {isHead && (
+                              <button 
+                                onClick={async () => {
+                                  if (window.confirm('Supprimer ce planning ?')) {
+                                    await deleteDoc(doc(db, 'plannedShifts', p.id));
+                                    await logAction(`Planning supprimé pour ${p.staffName} le ${p.date}`);
+                                  }
+                                }}
+                                className="p-1 text-rose-600 hover:bg-rose-50 rounded transition-colors"
+                              >
+                                <Trash2 size={14} />
+                              </button>
                             )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                          </div>
+                        </div>
+                        {p.replacementName && (
+                          <div className="flex items-center gap-1 text-[10px] text-emerald-600 font-bold bg-emerald-50 px-2 py-1 rounded-lg w-fit">
+                            <RefreshCw size={10} /> Remplacé par: {p.replacementName}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             );
@@ -1562,11 +1720,26 @@ function HospitalApp() {
   };
 
   const NurseTreatmentView = () => {
-    const activeTreatments = visits.filter(v => v.status === 'prescription_ready' || v.status === 'completed');
+    const activeTreatments = visits.filter(v => v.status === 'completed');
     
+    const handleAdminister = async (visitId: string) => {
+      await updateDoc(doc(db, 'visits', visitId), {
+        isAdministered: true,
+        administeredBy: user?.uid,
+        administeredAt: new Date().toISOString()
+      });
+      await logAction(`Traitement administré pour la visite ${visitId}`);
+    };
+
     return (
       <div className="space-y-6">
-        <h2 className="text-2xl font-bold text-slate-900">Traitements et Prescriptions</h2>
+        <div className="flex justify-between items-center">
+          <h2 className="text-2xl font-bold text-slate-900">Traitements et Prescriptions</h2>
+          <div className="flex items-center gap-2 text-sm text-slate-500">
+            <div className="w-3 h-3 bg-emerald-500 rounded-full"></div>
+            <span>Prêt pour administration</span>
+          </div>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {activeTreatments.map(visit => {
             const patient = patients.find(p => p.id === visit.patientId);
@@ -1577,38 +1750,66 @@ function HospitalApp() {
                 key={visit.id}
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden"
+                className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden flex flex-col"
               >
                 <div className="p-4 bg-emerald-50 border-b border-emerald-100 flex justify-between items-center">
                   <div className="flex items-center gap-2">
                     <User size={18} className="text-emerald-600" />
                     <span className="font-bold text-emerald-900">{patient?.name || 'Patient Inconnu'}</span>
                   </div>
-                  <span className="text-[10px] font-bold bg-emerald-200 text-emerald-800 px-2 py-0.5 rounded-full uppercase">
-                    {visit.status === 'completed' ? 'Terminé' : 'En cours'}
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
+                    visit.isAdministered ? 'bg-blue-100 text-blue-700' : 'bg-emerald-200 text-emerald-800'
+                  }`}>
+                    {visit.isAdministered ? 'Administré' : 'À faire'}
                   </span>
                 </div>
-                <div className="p-4 space-y-4">
-                  {visit.prescription.meds.map((med, idx) => (
-                    <div key={idx} className="p-3 bg-slate-50 rounded-xl border border-slate-100 space-y-2">
-                      <div className="flex justify-between items-start">
-                        <span className="font-bold text-slate-900">{med.name}</span>
-                        <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-lg">{med.dosage}</span>
+                <div className="p-4 space-y-4 flex-1">
+                  {/* Diagnosis Context */}
+                  <div className="p-3 bg-blue-50 rounded-xl border border-blue-100">
+                    <p className="text-[10px] font-bold text-blue-600 uppercase mb-1">Diagnostic du Docteur</p>
+                    <p className="text-sm text-slate-700 italic">"{visit.consultation?.diagnosis || 'Non spécifié'}"</p>
+                  </div>
+
+                  <div className="space-y-3">
+                    <p className="text-[10px] font-bold text-slate-400 uppercase">Médicaments à administrer</p>
+                    {visit.prescription.meds.map((med, idx) => (
+                      <div key={idx} className="p-3 bg-slate-50 rounded-xl border border-slate-100 space-y-2">
+                        <div className="flex justify-between items-start">
+                          <span className="font-bold text-slate-900">{med.name}</span>
+                          <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-lg">{med.dosage}</span>
+                        </div>
+                        <div className="flex items-center gap-4 text-xs text-slate-600">
+                          <div className="flex items-center gap-1">
+                            <Clock size={12} />
+                            <span>{med.frequency}</span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <Activity size={12} />
+                            <span>{med.route || 'Oral'}</span>
+                          </div>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 text-sm text-slate-600">
-                        <Clock size={14} />
-                        <span>{med.frequency}</span>
-                      </div>
-                      <div className="flex items-center gap-2 text-sm text-slate-600">
-                        <Activity size={14} />
-                        <span className="font-medium">Voie: {med.route || 'Non spécifiée'}</span>
-                      </div>
-                    </div>
-                  ))}
-                  <div className="pt-2 border-t flex justify-between items-center text-xs text-slate-400">
-                    <span>ID Visite: {visit.id.slice(0, 8)}</span>
+                    ))}
+                  </div>
+                </div>
+                <div className="p-4 bg-slate-50 border-t border-slate-100 space-y-3">
+                  <div className="flex justify-between items-center text-[10px] text-slate-400">
+                    <span>ID: {visit.id.slice(0, 8)}</span>
                     <span>{new Date(visit.date).toLocaleDateString()}</span>
                   </div>
+                  {!visit.isAdministered && (
+                    <button 
+                      onClick={() => handleAdminister(visit.id)}
+                      className="w-full py-2.5 bg-emerald-600 text-white rounded-xl font-bold text-sm hover:bg-emerald-700 transition-all shadow-lg shadow-emerald-100 flex items-center justify-center gap-2"
+                    >
+                      <CheckCircle2 size={16} /> Marquer comme administré
+                    </button>
+                  )}
+                  {visit.isAdministered && (
+                    <div className="flex items-center justify-center gap-2 text-emerald-600 font-bold text-xs py-2">
+                      <CheckCircle2 size={16} /> Administré le {new Date(visit.administeredAt || '').toLocaleString()}
+                    </div>
+                  )}
                 </div>
               </motion.div>
             );
@@ -1634,20 +1835,17 @@ function HospitalApp() {
         .filter(t => formData.get(`test_${t.id}`) === 'on')
         .map(t => ({ testId: t.id, testName: t.name, status: 'pending' as const }));
 
-      await updateDoc(doc(db, 'visits', selectedVisit.id), {
-        status: labRequests.length > 0 ? 'lab_pending' : 'diagnosis_ready',
-        consultation: {
-          symptoms: formData.get('symptoms'),
-          notes: formData.get('notes'),
-          diagnosis: ''
-        },
-        labRequests: labRequests,
-        doctorId: user?.uid
-      });
+      const nextStatus = labRequests.length > 0 ? 'lab_pending' : 'diagnosis_ready';
+      
+      // Complete current task
+      if (selectedVisit.currentTaskId) {
+        await completeTask(selectedVisit.currentTaskId);
+      }
 
+      // Create next task
+      let nextTaskId = '';
       if (labRequests.length > 0) {
-        // Create a task for Lab
-        await createServiceTask({
+        nextTaskId = await createServiceTask({
           type: 'lab',
           title: `Tests Labo: ${patients.find(p => p.id === selectedVisit.patientId)?.name}`,
           description: `Analyses demandées: ${labRequests.map(r => r.testName).join(', ')}`,
@@ -1655,10 +1853,36 @@ function HospitalApp() {
           patientName: patients.find(p => p.id === selectedVisit.patientId)?.name,
           service: 'Laboratoire'
         });
+      } else {
+        nextTaskId = await createServiceTask({
+          type: 'consultation',
+          title: `Finaliser: ${patients.find(p => p.id === selectedVisit.patientId)?.name}`,
+          description: `Prêt pour diagnostic final et ordonnance.`,
+          patientId: selectedVisit.patientId,
+          patientName: patients.find(p => p.id === selectedVisit.patientId)?.name,
+          service: staffProfile?.service || 'Urgences',
+          handledBy: user?.uid
+        });
       }
-      
-      await logAction(`Consultation effectuée pour la visite ${selectedVisit.id}`);
-      setSelectedVisit(null);
+
+      try {
+        await updateDoc(doc(db, 'visits', selectedVisit.id), {
+          status: nextStatus,
+          consultation: {
+            symptoms: formData.get('symptoms'),
+            notes: formData.get('notes'),
+            diagnosis: ''
+          },
+          labRequests: labRequests,
+          doctorId: user?.uid,
+          currentTaskId: nextTaskId
+        });
+        
+        await logAction(`Consultation effectuée pour la visite ${selectedVisit.id}`);
+        setSelectedVisit(null);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `visits/${selectedVisit.id}`);
+      }
     };
 
     const handleFinalDiagnosis = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -1678,74 +1902,150 @@ function HospitalApp() {
 
       const total = meds.reduce((acc, m) => acc + m.price, 0);
 
-      await updateDoc(doc(db, 'visits', selectedVisit.id), {
-        status: 'completed',
-        'consultation.diagnosis': formData.get('diagnosis'),
-        prescription: { meds, total }
-      });
+      if (selectedVisit.currentTaskId) {
+        await completeTask(selectedVisit.currentTaskId);
+      }
 
-      await logAction(`Diagnostic final et ordonnance pour la visite ${selectedVisit.id}`);
-      setSelectedVisit(null);
+      try {
+        await updateDoc(doc(db, 'visits', selectedVisit.id), {
+          status: 'completed',
+          'consultation.diagnosis': formData.get('diagnosis'),
+          prescription: { meds, total },
+          currentTaskId: null
+        });
+
+        await logAction(`Diagnostic final et ordonnance pour la visite ${selectedVisit.id}`);
+        setSelectedVisit(null);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `visits/${selectedVisit.id}`);
+      }
     };
 
     return (
       <div className="space-y-6">
         <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-100">
-                <th className="p-4 text-sm font-semibold text-slate-600">Patient</th>
-                <th className="p-4 text-sm font-semibold text-slate-600">Date</th>
-                <th className="p-4 text-sm font-semibold text-slate-600">Vitals</th>
-                <th className="p-4 text-sm font-semibold text-slate-600">Statut</th>
-                <th className="p-4 text-sm font-semibold text-slate-600">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-50">
-              {visits.map((visit) => {
-                const patient = patients.find(p => p.id === visit.patientId);
-                return (
-                  <tr key={visit.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="p-4">
-                      <p className="font-medium text-slate-900">{patient?.name}</p>
-                      <p className="text-xs text-slate-500 font-mono">{patient?.id}</p>
-                    </td>
-                    <td className="p-4 text-sm text-slate-600">{new Date(visit.date).toLocaleString()}</td>
-                    <td className="p-4">
-                      {visit.vitals && (
-                        <div className="text-xs space-y-1">
-                          <p><span className="text-slate-400">T°:</span> {visit.vitals.temp}°C</p>
-                          <p><span className="text-slate-400">TA:</span> {visit.vitals.bp}</p>
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-100">
+                  <th className="p-4 text-sm font-semibold text-slate-600">Patient</th>
+                  <th className="p-4 text-sm font-semibold text-slate-600">Date</th>
+                  <th className="p-4 text-sm font-semibold text-slate-600">Vitals</th>
+                  <th className="p-4 text-sm font-semibold text-slate-600">Statut</th>
+                  <th className="p-4 text-sm font-semibold text-slate-600">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-50">
+                {visits.map((visit) => {
+                  const patient = patients.find(p => p.id === visit.patientId);
+                  return (
+                    <tr key={visit.id} className="hover:bg-slate-50 transition-colors">
+                      <td className="p-4">
+                        <p className="font-medium text-slate-900">{patient?.name}</p>
+                        <p className="text-xs text-slate-500 font-mono">{patient?.id}</p>
+                      </td>
+                      <td className="p-4 text-sm text-slate-600">{new Date(visit.date).toLocaleString()}</td>
+                      <td className="p-4">
+                        {visit.vitals && (
+                          <div className="text-[10px] flex flex-wrap gap-1">
+                            <span className="bg-blue-50 text-blue-600 px-1.5 py-0.5 rounded font-bold uppercase">T: {visit.vitals.temp}°C</span>
+                            <span className="bg-emerald-50 text-emerald-600 px-1.5 py-0.5 rounded font-bold uppercase">TA: {visit.vitals.bp}</span>
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-4">
+                        <span className={`px-2 py-1 rounded-lg text-[10px] font-bold uppercase ${
+                          visit.status === 'completed' ? 'bg-emerald-100 text-emerald-700' :
+                          visit.status === 'waiting' ? 'bg-amber-100 text-amber-700' :
+                          'bg-blue-100 text-blue-700'
+                        }`}>
+                          {visit.status.replace('_', ' ')}
+                        </span>
+                      </td>
+                      <td className="p-4">
+                        <div className="flex items-center gap-2">
+                          {(staffProfile?.role === 'doctor' || staffProfile?.role === 'doctor_head') && visit.status === 'waiting' && (
+                            <button onClick={() => setSelectedVisit(visit)} className="text-blue-600 hover:text-blue-800 font-bold text-sm flex items-center gap-1">
+                              Consulter <ChevronRight className="w-4 h-4" />
+                            </button>
+                          )}
+                          {(staffProfile?.role === 'doctor' || staffProfile?.role === 'doctor_head') && (visit.status === 'lab_completed' || visit.status === 'diagnosis_ready') && (
+                            <button onClick={() => setSelectedVisit(visit)} className="text-emerald-600 hover:text-emerald-800 font-bold text-sm flex items-center gap-1">
+                              Finaliser <ChevronRight className="w-4 h-4" />
+                            </button>
+                          )}
+                          {visit.status === 'completed' && (
+                            <button onClick={() => setSelectedVisit(visit)} className="text-slate-600 hover:text-slate-800 font-bold text-sm flex items-center gap-1">
+                              <Printer className="w-4 h-4" /> Ordonnance
+                            </button>
+                          )}
                         </div>
-                      )}
-                    </td>
-                    <td className="p-4">
-                      <span className={`px-2 py-1 rounded-lg text-xs font-medium ${
-                        visit.status === 'completed' ? 'bg-emerald-100 text-emerald-700' :
-                        visit.status === 'waiting' ? 'bg-amber-100 text-amber-700' :
-                        'bg-blue-100 text-blue-700'
-                      }`}>
-                        {visit.status.replace('_', ' ')}
-                      </span>
-                    </td>
-                    <td className="p-4">
-                      {staffProfile?.role === 'doctor' && visit.status === 'waiting' && (
-                        <button onClick={() => setSelectedVisit(visit)} className="text-blue-600 hover:underline text-sm font-medium">Consulter</button>
-                      )}
-                      {staffProfile?.role === 'doctor' && visit.status === 'lab_completed' && (
-                        <button onClick={() => setSelectedVisit(visit)} className="text-emerald-600 hover:underline text-sm font-medium">Finaliser</button>
-                      )}
-                      {visit.status === 'completed' && (
-                        <button onClick={() => setSelectedVisit(visit)} className="text-slate-600 hover:underline text-sm font-medium flex items-center gap-1">
-                          <Printer className="w-4 h-4" /> Ordonnance
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile Cards */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {visits.map((visit) => {
+              const patient = patients.find(p => p.id === visit.patientId);
+              return (
+                <div key={visit.id} className="p-4 space-y-3">
+                  <div className="flex justify-between items-start">
+                    <div>
+                      <p className="font-bold text-slate-900">{patient?.name}</p>
+                      <p className="text-xs text-slate-500 font-mono">{patient?.id}</p>
+                    </div>
+                    <span className={`px-2 py-1 rounded-lg text-[10px] font-bold uppercase ${
+                      visit.status === 'completed' ? 'bg-emerald-100 text-emerald-700' :
+                      visit.status === 'waiting' ? 'bg-amber-100 text-amber-700' :
+                      'bg-blue-100 text-blue-700'
+                    }`}>
+                      {visit.status.replace('_', ' ')}
+                    </span>
+                  </div>
+                  {visit.vitals && (
+                    <div className="flex flex-wrap gap-2">
+                      <span className="text-[10px] bg-blue-50 text-blue-600 px-1.5 py-0.5 rounded font-bold uppercase">T: {visit.vitals.temp}°C</span>
+                      <span className="text-[10px] bg-emerald-50 text-emerald-600 px-1.5 py-0.5 rounded font-bold uppercase">TA: {visit.vitals.bp}</span>
+                    </div>
+                  )}
+                  <p className="text-xs text-slate-400">{new Date(visit.date).toLocaleString()}</p>
+                  
+                  <div className="flex flex-col gap-2">
+                    {(staffProfile?.role === 'doctor' || staffProfile?.role === 'doctor_head') && visit.status === 'waiting' && (
+                      <button 
+                        onClick={() => setSelectedVisit(visit)}
+                        className="w-full py-2 bg-blue-50 text-blue-600 rounded-lg font-bold text-sm flex items-center justify-center gap-2"
+                      >
+                        Consulter <Plus className="w-4 h-4" />
+                      </button>
+                    )}
+                    {(staffProfile?.role === 'doctor' || staffProfile?.role === 'doctor_head') && (visit.status === 'lab_completed' || visit.status === 'diagnosis_ready') && (
+                      <button 
+                        onClick={() => setSelectedVisit(visit)}
+                        className="w-full py-2 bg-emerald-50 text-emerald-600 rounded-lg font-bold text-sm flex items-center justify-center gap-2"
+                      >
+                        Finaliser <Plus className="w-4 h-4" />
+                      </button>
+                    )}
+                    {visit.status === 'completed' && (
+                      <button 
+                        onClick={() => setSelectedVisit(visit)}
+                        className="w-full py-2 bg-slate-50 text-slate-600 rounded-lg font-bold text-sm flex items-center justify-center gap-2"
+                      >
+                        <Printer className="w-4 h-4" /> Ordonnance
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {/* Consultation Modal */}
@@ -1809,7 +2109,7 @@ function HospitalApp() {
 
         {/* Final Diagnosis & Prescription Modal */}
         <AnimatePresence>
-          {selectedVisit && selectedVisit.status === 'lab_completed' && (
+          {selectedVisit && (selectedVisit.status === 'lab_completed' || selectedVisit.status === 'diagnosis_ready') && (
             <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
               <motion.div 
                 initial={{ scale: 0.9, opacity: 0 }}
@@ -1987,13 +2287,32 @@ function HospitalApp() {
         result: formData.get(`result_${req.testId}`) as string
       }));
 
-      await updateDoc(doc(db, 'visits', selectedLabVisit.id), {
-        status: 'lab_completed',
-        labRequests: updatedRequests
+      if (selectedLabVisit.currentTaskId) {
+        await completeTask(selectedLabVisit.currentTaskId);
+      }
+
+      const taskId = await createServiceTask({
+        type: 'consultation',
+        title: `Résultats Labo: ${patients.find(p => p.id === selectedLabVisit.patientId)?.name}`,
+        description: `Les résultats d'analyses sont disponibles.`,
+        patientId: selectedLabVisit.patientId,
+        patientName: patients.find(p => p.id === selectedLabVisit.patientId)?.name,
+        service: allStaff.find(s => s.uid === selectedLabVisit.doctorId)?.service || 'Urgences',
+        handledBy: selectedLabVisit.doctorId
       });
 
-      await logAction(`Résultats labo saisis pour la visite ${selectedLabVisit.id}`);
-      setSelectedLabVisit(null);
+      try {
+        await updateDoc(doc(db, 'visits', selectedLabVisit.id), {
+          status: 'lab_completed',
+          labRequests: updatedRequests,
+          currentTaskId: taskId
+        });
+
+        await logAction(`Résultats labo saisis pour la visite ${selectedLabVisit.id}`);
+        setSelectedLabVisit(null);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `visits/${selectedLabVisit.id}`);
+      }
     };
 
     return (
@@ -2080,40 +2399,68 @@ function HospitalApp() {
             <h3 className="font-bold text-slate-900">Inventaire Pharmacie</h3>
             <button className="text-sm bg-blue-50 text-blue-600 px-3 py-1 rounded-lg font-medium">Ajouter Stock</button>
           </div>
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-100">
-                <th className="p-4 text-sm font-semibold text-slate-600">Médicament</th>
-                <th className="p-4 text-sm font-semibold text-slate-600">Prix Unitaire</th>
-                <th className="p-4 text-sm font-semibold text-slate-600">Statut</th>
-                <th className="p-4 text-sm font-semibold text-slate-600">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-50">
-              {pharmacyStock.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                  <td className="p-4 font-medium text-slate-900">{item.name}</td>
-                  <td className="p-4 text-sm font-mono text-slate-600">{item.price} FCFA</td>
-                  <td className="p-4">
-                    <span className={`px-2 py-1 rounded-lg text-xs font-medium ${item.available ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
-                      {item.available ? 'En Stock' : 'Rupture'}
-                    </span>
-                  </td>
-                  <td className="p-4">
-                    <button 
-                      onClick={async () => {
-                        await updateDoc(doc(db, 'pharmacyStock', item.id), { available: !item.available });
-                        await logAction(`Stock mis à jour pour ${item.name}`);
-                      }}
-                      className="text-blue-600 hover:underline text-sm"
-                    >
-                      Basculer Disponibilité
-                    </button>
-                  </td>
+          
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-100">
+                  <th className="p-4 text-sm font-semibold text-slate-600">Médicament</th>
+                  <th className="p-4 text-sm font-semibold text-slate-600">Prix Unitaire</th>
+                  <th className="p-4 text-sm font-semibold text-slate-600">Statut</th>
+                  <th className="p-4 text-sm font-semibold text-slate-600">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-50">
+                {pharmacyStock.map((item) => (
+                  <tr key={item.id} className="hover:bg-slate-50 transition-colors">
+                    <td className="p-4 font-medium text-slate-900">{item.name}</td>
+                    <td className="p-4 text-sm font-mono text-slate-600">{item.price} FCFA</td>
+                    <td className="p-4">
+                      <span className={`px-2 py-1 rounded-lg text-xs font-medium ${item.available ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                        {item.available ? 'En Stock' : 'Rupture'}
+                      </span>
+                    </td>
+                    <td className="p-4">
+                      <button 
+                        onClick={async () => {
+                          await updateDoc(doc(db, 'pharmacyStock', item.id), { available: !item.available });
+                          await logAction(`Stock mis à jour pour ${item.name}`);
+                        }}
+                        className="text-blue-600 hover:underline text-sm"
+                      >
+                        Basculer Disponibilité
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile Cards */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {pharmacyStock.map((item) => (
+              <div key={item.id} className="p-4 space-y-3">
+                <div className="flex justify-between items-start">
+                  <p className="font-bold text-slate-900">{item.name}</p>
+                  <span className={`px-2 py-1 rounded-lg text-[10px] font-bold uppercase ${item.available ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                    {item.available ? 'En Stock' : 'Rupture'}
+                  </span>
+                </div>
+                <p className="text-sm font-mono text-slate-600">{item.price} FCFA</p>
+                <button 
+                  onClick={async () => {
+                    await updateDoc(doc(db, 'pharmacyStock', item.id), { available: !item.available });
+                    await logAction(`Stock mis à jour pour ${item.name}`);
+                  }}
+                  className="w-full py-2 bg-blue-50 text-blue-600 rounded-lg font-bold text-sm"
+                >
+                  Basculer Disponibilité
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     );
@@ -2428,9 +2775,42 @@ function HospitalApp() {
   if (!user) return <LoginScreen onLogin={handleLogin} />;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row">
+    <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row relative">
+      {/* Mobile Header */}
+      <div className="md:hidden bg-white border-b border-slate-200 p-4 flex items-center justify-between sticky top-0 z-40">
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center text-white">
+            <Activity className="w-5 h-5" />
+          </div>
+          <h1 className="font-bold text-slate-900 text-sm">Hôpital Providence</h1>
+        </div>
+        <button 
+          onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+          className="p-2 text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
+        >
+          {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+        </button>
+      </div>
+
+      {/* Sidebar Overlay */}
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <motion.div 
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setMobileMenuOpen(false)}
+            className="fixed inset-0 bg-black/20 backdrop-blur-sm z-40 md:hidden"
+          />
+        )}
+      </AnimatePresence>
+
       {/* Sidebar */}
-      <aside className="w-full md:w-64 bg-white border-r border-slate-200 flex flex-col shrink-0">
+      <aside className={`
+        fixed inset-y-0 left-0 z-50 w-72 bg-white border-r border-slate-200 flex flex-col shrink-0 transition-transform duration-300 ease-in-out
+        md:relative md:translate-x-0 md:w-64
+        ${mobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'}
+      `}>
         <div className="p-6 border-b border-slate-100 flex items-center gap-3">
           <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center text-white">
             <Activity className="w-6 h-6" />
@@ -2441,16 +2821,16 @@ function HospitalApp() {
           </div>
         </div>
 
-        <nav className="flex-1 p-4 space-y-1">
+        <nav className="flex-1 p-4 space-y-1 overflow-y-auto">
           <button 
-            onClick={() => setActiveTab('dashboard')}
+            onClick={() => { setActiveTab('dashboard'); setMobileMenuOpen(false); }}
             className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'dashboard' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
           >
             <LayoutDashboard className="w-5 h-5" /> Tableau de bord
           </button>
 
           <button 
-            onClick={() => setActiveTab('tasks')}
+            onClick={() => { setActiveTab('tasks'); setMobileMenuOpen(false); }}
             className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'tasks' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
           >
             <Bell className="w-5 h-5" /> Tâches Service
@@ -2458,7 +2838,7 @@ function HospitalApp() {
           
           {(staffProfile?.role === 'admin' || staffProfile?.role === 'nurse' || staffProfile?.role === 'nurse_head') && (
             <button 
-              onClick={() => setActiveTab('patients')}
+              onClick={() => { setActiveTab('patients'); setMobileMenuOpen(false); }}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'patients' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
             >
               <User className="w-5 h-5" /> Patients
@@ -2467,7 +2847,7 @@ function HospitalApp() {
 
           {(staffProfile?.role === 'admin' || staffProfile?.role === 'doctor' || staffProfile?.role === 'doctor_head' || staffProfile?.role === 'nurse' || staffProfile?.role === 'nurse_head') && (
             <button 
-              onClick={() => setActiveTab('visits')}
+              onClick={() => { setActiveTab('visits'); setMobileMenuOpen(false); }}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'visits' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
             >
               <Stethoscope className="w-5 h-5" /> Consultations
@@ -2476,7 +2856,7 @@ function HospitalApp() {
 
           {(staffProfile?.role === 'admin' || staffProfile?.role === 'doctor_head' || staffProfile?.role === 'nurse_head' || staffProfile?.role === 'doctor' || staffProfile?.role === 'nurse') && (
             <button 
-              onClick={() => setActiveTab('planning')}
+              onClick={() => { setActiveTab('planning'); setMobileMenuOpen(false); }}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'planning' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
             >
               <Calendar className="w-5 h-5" /> Planning
@@ -2485,7 +2865,7 @@ function HospitalApp() {
 
           {(staffProfile?.role === 'admin' || staffProfile?.role === 'nurse' || staffProfile?.role === 'nurse_head') && (
             <button 
-              onClick={() => setActiveTab('treatments')}
+              onClick={() => { setActiveTab('treatments'); setMobileMenuOpen(false); }}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'treatments' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
             >
               <Activity className="w-5 h-5" /> Traitements
@@ -2494,7 +2874,7 @@ function HospitalApp() {
 
           {(staffProfile?.role === 'admin' || staffProfile?.role === 'lab') && (
             <button 
-              onClick={() => setActiveTab('lab')}
+              onClick={() => { setActiveTab('lab'); setMobileMenuOpen(false); }}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'lab' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
             >
               <FlaskConical className="w-5 h-5" /> Laboratoire
@@ -2503,7 +2883,7 @@ function HospitalApp() {
 
           {(staffProfile?.role === 'admin' || staffProfile?.role === 'pharmacy') && (
             <button 
-              onClick={() => setActiveTab('pharmacy')}
+              onClick={() => { setActiveTab('pharmacy'); setMobileMenuOpen(false); }}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'pharmacy' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
             >
               <Pill className="w-5 h-5" /> Pharmacie
@@ -2512,7 +2892,7 @@ function HospitalApp() {
 
           {(staffProfile?.role === 'admin' || staffProfile?.role === 'doctor_head' || staffProfile?.role === 'nurse_head') && (
             <button 
-              onClick={() => setActiveTab('reports')}
+              onClick={() => { setActiveTab('reports'); setMobileMenuOpen(false); }}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'reports' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
             >
               <FileText className="w-5 h-5" /> Rapports & Erreurs
@@ -2520,7 +2900,7 @@ function HospitalApp() {
           )}
           {(staffProfile?.role === 'admin' || staffProfile?.role === 'security') && (
             <button 
-              onClick={() => setActiveTab('security')}
+              onClick={() => { setActiveTab('security'); setMobileMenuOpen(false); }}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'security' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
             >
               <ShieldCheck className="w-5 h-5" /> Sécurité
@@ -2528,7 +2908,7 @@ function HospitalApp() {
           )}
           {(staffProfile?.role === 'admin') && (
             <button 
-              onClick={() => setActiveTab('admin')}
+              onClick={() => { setActiveTab('admin'); setMobileMenuOpen(false); }}
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all ${activeTab === 'admin' ? 'bg-blue-50 text-blue-600 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}
             >
               <ShieldCheck className="w-5 h-5" /> Administration
@@ -2556,8 +2936,8 @@ function HospitalApp() {
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 p-6 md:p-10 overflow-y-auto max-h-screen">
-        <header className="mb-8 flex justify-between items-center">
+      <main className="flex-1 p-4 md:p-10 overflow-y-auto max-h-screen">
+        <header className="mb-8 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div>
             <h2 className="text-2xl font-bold text-slate-900">
               {activeTab === 'dashboard' && 'Tableau de bord'}
@@ -2574,12 +2954,12 @@ function HospitalApp() {
             </h2>
             <p className="text-slate-500">Bienvenue, {user.displayName?.split(' ')[0]}. Voici le récapitulatif d'aujourd'hui.</p>
           </div>
-          <div className="hidden md:flex items-center gap-4">
-            <div className="text-right">
+          <div className="flex items-center gap-4 w-full md:w-auto">
+            <div className="text-left md:text-right flex-1">
               <p className="text-sm font-bold text-slate-900">{new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
               <p className="text-xs text-slate-400">Dernière connexion: {new Date(staffProfile?.lastLogin || '').toLocaleTimeString()}</p>
             </div>
-            <div className="w-10 h-10 bg-white rounded-xl shadow-sm border border-slate-100 flex items-center justify-center">
+            <div className="w-10 h-10 bg-white rounded-xl shadow-sm border border-slate-100 flex items-center justify-center shrink-0">
               <Calendar className="w-5 h-5 text-slate-400" />
             </div>
           </div>

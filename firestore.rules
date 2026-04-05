@@ -27,25 +27,37 @@ service cloud.firestore {
     }
     
     function getUserData() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      let path = /databases/$(database)/documents/users/$(request.auth.uid);
+      return exists(path) ? get(path).data : {};
     }
     
     function hasRole(role) {
-      return isAuthenticated() && getUserData().role == role;
+      let data = getUserData();
+      return isAuthenticated() && data.get('role', '') == role;
     }
     
     function isAdmin() {
-      return isAuthenticated() &&
-        (getUserData().role == 'admin' ||
-          (request.auth.token.email == "johnnynkunku@gmail.com" && request.auth.token.email_verified == true));
+      let data = getUserData();
+      return isAuthenticated() && (
+        data.get('role', '') == 'admin' ||
+        (request.auth.token.email == "johnnynkunku@gmail.com" && request.auth.token.email_verified == true)
+      );
     }
     
     function isStaff() {
-      return isAuthenticated() && (getUserData().role in ['admin', 'doctor', 'doctor_head', 'nurse', 'nurse_head', 'lab', 'pharmacy', 'security'] || isAdmin());
+      let data = getUserData();
+      return isAuthenticated() && (
+        data.get('role', '') in ['admin', 'doctor', 'doctor_head', 'nurse', 'nurse_head', 'lab', 'pharmacy', 'security'] || 
+        isAdmin()
+      );
     }
-    
+
     function isHeadStaff() {
-      return isAuthenticated() && (getUserData().role in ['admin', 'doctor_head', 'nurse_head'] || isAdmin());
+      let data = getUserData();
+      return isAuthenticated() && (
+        data.get('role', '') in ['admin', 'doctor_head', 'nurse_head'] || 
+        isAdmin()
+      );
     }
 
     function isValidServiceTask(data) {
@@ -60,7 +72,11 @@ service cloud.firestore {
     
     match /users/{uid} {
       allow read: if isAuthenticated() && (request.auth.uid == uid || isStaff());
-      allow create: if isAuthenticated() && request.auth.uid == uid && request.resource.data.role in ['doctor', 'nurse', 'lab', 'pharmacy', 'security'];
+      allow list: if isAuthenticated();
+      allow create: if isAuthenticated() && request.auth.uid == uid && (
+        request.resource.data.role in ['doctor', 'nurse', 'lab', 'pharmacy', 'security'] ||
+        (request.resource.data.role == 'admin' && (request.auth.token.email == "johnnynkunku@gmail.com" && request.auth.token.email_verified == true))
+      );
       allow update: if isAuthenticated() && (
         (request.auth.uid == uid && request.resource.data.role == resource.data.role) || 
         isAdmin()
@@ -104,11 +120,11 @@ service cloud.firestore {
     match /serviceTasks/{id} {
       allow read: if isStaff();
       allow create: if isStaff() && isValidServiceTask(request.resource.data);
-      allow update: if isStaff() && isValidServiceTask(request.resource.data) && (
+      allow update: if isStaff() && (
         // Allow taking a task
         (resource.data.status == 'pending' && request.resource.data.status == 'in_progress' && request.resource.data.get('handledBy', '') == request.auth.uid) ||
         // Allow completing a task if you are the handler
-        (resource.data.status == 'in_progress' && request.resource.data.status == 'completed' && request.resource.data.get('handledBy', '') == request.auth.uid) ||
+        (request.resource.data.status == 'completed' && (resource.data.get('handledBy', '') == request.auth.uid || request.resource.data.get('handledBy', '') == request.auth.uid)) ||
         // Admin can do anything
         isAdmin()
       );
@@ -118,7 +134,7 @@ service cloud.firestore {
       allow read: if isStaff();
       allow create: if isHeadStaff();
       allow update: if isHeadStaff();
-      allow delete: if isAdmin();
+      allow delete: if isHeadStaff();
     }
   }
 }
